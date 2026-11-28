@@ -39,7 +39,8 @@ router.get('/:assessmentId/:pupilId', async (req: AuthenticatedRequest, res) => 
       pupilId,
       schoolId,
       explicitSignatoryId ?? null,
-      explicitSignatoryMode === 'principal' ? 'principal' : null
+      explicitSignatoryMode === 'principal' ? 'principal' : null,
+      req.user?.role === 'SCHOOL_ADMIN' || req.user?.role === 'TEACHER',
     );
 
     res.json(reportCard);
@@ -90,7 +91,8 @@ router.get('/assessment/:assessmentId/bulk', async (req: AuthenticatedRequest, r
       assessmentId,
       schoolId,
       explicitSignatoryId ?? null,
-      explicitSignatoryMode === 'principal' ? 'principal' : null
+      explicitSignatoryMode === 'principal' ? 'principal' : null,
+      req.user?.role === 'SCHOOL_ADMIN' || req.user?.role === 'TEACHER',
     );
 
     res.json({

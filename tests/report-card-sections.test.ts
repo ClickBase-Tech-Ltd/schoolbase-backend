@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildReportCardAttendanceSummary,
+  canShowTermPrincipalComment,
   DEFAULT_REPORT_CARD_SECTIONS,
   normalizeReportCardSectionsConfig,
   readReportCardSectionsConfig,
@@ -33,6 +34,16 @@ describe('report-card section configuration', () => {
 });
 
 describe('principal report-card comments', () => {
+  it('allows staff report previews to show configured comments before either publication step', () => {
+    assert.equal(canShowTermPrincipalComment(true, false, true), true);
+    assert.equal(canShowTermPrincipalComment(true, false, false), false);
+  });
+
+  it('keeps comments hidden before term-section publication for non-preview audiences', () => {
+    assert.equal(canShowTermPrincipalComment(false, false, true), false);
+    assert.equal(canShowTermPrincipalComment(true, true, false), true);
+  });
+
   it('uses only the pupil-specific term comment when term comments are enabled', () => {
     assert.equal(resolvePrincipalReportComment({
       termCommentsEnabled: true,

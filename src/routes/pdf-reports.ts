@@ -21,7 +21,7 @@ function secret() {
   return getSessionSecret();
 }
 
-async function resolveSchoolId(req: Request): Promise<string | null> {
+async function resolveSchoolContext(req: Request): Promise<{ schoolId: string | null; role: string | null }> {
   const requestedSchoolId = (req.query.schoolId as string) || (req.headers['x-school-id'] as string) || (req.body as any)?.schoolId;
 
   const token = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;
@@ -45,10 +45,10 @@ async function resolveSchoolId(req: Request): Promise<string | null> {
   const scope = resolveSchoolScope({ authenticatedSchoolId, authenticatedRole, requestedSchoolId });
   if (scope.rejected) {
     console.warn('[pdf-reports] Rejected cross-school scope request');
-    return null;
+    return { schoolId: null, role: authenticatedRole };
   }
 
-  return scope.schoolId;
+  return { schoolId: scope.schoolId, role: authenticatedRole };
 }
 
 /**
@@ -65,7 +65,7 @@ async function resolveSchoolId(req: Request): Promise<string | null> {
 router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
   try {
     const { assessmentId, pupilId } = req.params;
-    const schoolId = await resolveSchoolId(req);
+    const { schoolId, role } = await resolveSchoolContext(req);
 
     if (!schoolId || !assessmentId || !pupilId) {
       return res.status(403).json({ error: 'School scope verification failed' });
@@ -93,7 +93,8 @@ router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
       pupilId,
       schoolId,
       explicitSignatoryId ?? null,
-      explicitSignatoryMode === 'principal' ? 'principal' : null
+      explicitSignatoryMode === 'principal' ? 'principal' : null,
+      role === 'SCHOOL_ADMIN' || role === 'TEACHER',
     );
 
     // Set response headers
@@ -119,7 +120,7 @@ router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
 router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
   try {
     const { assessmentId } = req.params;
-    const schoolId = await resolveSchoolId(req);
+    const { schoolId, role } = await resolveSchoolContext(req);
 
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });
@@ -132,7 +133,8 @@ router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
       assessmentId,
       schoolId,
       explicitSignatoryId ?? null,
-      explicitSignatoryMode === 'principal' ? 'principal' : null
+      explicitSignatoryMode === 'principal' ? 'principal' : null,
+      role === 'SCHOOL_ADMIN' || role === 'TEACHER',
     );
 
     res.json({
@@ -153,7 +155,7 @@ router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
 router.get('/ranking/:assessmentId', async (req: Request, res: Response) => {
   try {
     const { assessmentId } = req.params;
-    const schoolId = await resolveSchoolId(req);
+    const { schoolId } = await resolveSchoolContext(req);
 
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });

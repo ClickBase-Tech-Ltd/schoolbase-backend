@@ -90,6 +90,14 @@ export function readReportCardSectionsConfig(value: string | null | undefined): 
   return normalizeReportCardSectionsConfig(JSON.parse(value));
 }
 
+export function canShowTermPrincipalComment(
+  commentsEnabled: boolean,
+  sectionsPublished: boolean,
+  includeUnpublishedComments: boolean,
+): boolean {
+  return commentsEnabled && (sectionsPublished || includeUnpublishedComments);
+}
+
 export function resolvePrincipalReportComment(options: {
   termCommentsEnabled: boolean;
   termRemark: string | null | undefined;

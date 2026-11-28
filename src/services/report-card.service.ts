@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
-import { buildReportCardAttendanceSummary, isReportCardRating, readReportCardSectionsConfig, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
+import { buildReportCardAttendanceSummary, canShowTermPrincipalComment, isReportCardRating, readReportCardSectionsConfig, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
 import { BulkReportCardGenerationError, generateCompleteBulkReportCards } from './report-card-bulk.js';
 
 interface ReportCardSections {
@@ -283,7 +283,8 @@ class ReportCardService {
     pupilId: string,
     schoolId: string,
     explicitSignatoryId?: string | null,
-    explicitSignatoryMode?: 'auto' | 'principal' | null
+    explicitSignatoryMode?: 'auto' | 'principal' | null,
+    includeUnpublishedTermComments = false,
   ): Promise<ReportCardData> {
     // Get assessment with all details
     const assessment = await this.prisma.assessment.findFirst({
@@ -340,17 +341,27 @@ class ReportCardService {
     let termTeacherRemark: string | null = null;
     let termPrincipalRemark: string | null = null;
     const sectionConfigRecord = await this.prisma.termReportCardConfig.findFirst({
-      where: { termId: assessment.termId, schoolId, publishedAt: { not: null } },
+      where: {
+        termId: assessment.termId,
+        schoolId,
+        ...(!includeUnpublishedTermComments ? { publishedAt: { not: null } } : {}),
+      },
     });
     if (sectionConfigRecord) {
+      const sectionsPublished = Boolean(sectionConfigRecord.publishedAt);
       const sectionConfig = readReportCardSectionsConfig(sectionConfigRecord.configData);
+      const showPrincipalComment = canShowTermPrincipalComment(
+        sectionConfig.principalCommentsEnabled,
+        sectionsPublished,
+        includeUnpublishedTermComments,
+      );
       reportCardSections = {
-        ...(sectionConfig.teacherCommentsEnabled ? { teacherCommentsEnabled: true } : {}),
-        ...(sectionConfig.principalCommentsEnabled
+        ...(sectionsPublished && sectionConfig.teacherCommentsEnabled ? { teacherCommentsEnabled: true } : {}),
+        ...(showPrincipalComment
           ? { principalCommentsEnabled: true, termPrincipalRemark: null }
           : {}),
       };
-      if (sectionConfig.affectiveEnabled) {
+      if (sectionsPublished && sectionConfig.affectiveEnabled) {
         reportCardSections.affective = {};
         const record = await this.prisma.behaviourAssessment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
@@ -368,7 +379,7 @@ class ReportCardService {
           }
         }
       }
-      if (sectionConfig.psychomotorEnabled) {
+      if (sectionsPublished && sectionConfig.psychomotorEnabled) {
         reportCardSections.psychomotor = {};
         const record = await this.prisma.psychomotorAssessment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
@@ -386,18 +397,18 @@ class ReportCardService {
           }
         }
       }
-      if (sectionConfig.teacherCommentsEnabled || sectionConfig.principalCommentsEnabled) {
+      if ((sectionsPublished && sectionConfig.teacherCommentsEnabled) || showPrincipalComment) {
         const comments = await this.prisma.termReportCardComment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
           select: { teacherRemark: true, principalRemark: true },
         });
-        if (sectionConfig.teacherCommentsEnabled) termTeacherRemark = comments?.teacherRemark ?? null;
-        if (sectionConfig.principalCommentsEnabled) {
+        if (sectionsPublished && sectionConfig.teacherCommentsEnabled) termTeacherRemark = comments?.teacherRemark ?? null;
+        if (showPrincipalComment) {
           termPrincipalRemark = comments?.principalRemark ?? null;
           reportCardSections.termPrincipalRemark = termPrincipalRemark;
         }
       }
-      if (sectionConfig.attendanceEnabled) {
+      if (sectionsPublished && sectionConfig.attendanceEnabled) {
         const startsOn = assessment.term?.startsOn;
         const endsOn = assessment.term?.endsOn;
         if (!startsOn || !endsOn || startsOn > endsOn) {
@@ -607,7 +618,8 @@ class ReportCardService {
     assessmentId: string,
     schoolId: string,
     explicitSignatoryId?: string | null,
-    explicitSignatoryMode?: 'auto' | 'principal' | null
+    explicitSignatoryMode?: 'auto' | 'principal' | null,
+    includeUnpublishedTermComments = false,
   ): Promise<ReportCardData[]> {
     // Get assessment
     const assessment = await this.prisma.assessment.findFirst({
@@ -635,6 +647,7 @@ class ReportCardService {
           schoolId,
           explicitSignatoryId ?? null,
           explicitSignatoryMode ?? null,
+          includeUnpublishedTermComments,
         ),
       );
     } catch (error) {

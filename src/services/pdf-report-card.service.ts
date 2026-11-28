@@ -116,7 +116,8 @@ class PDFReportCardService {
     pupilId: string,
     schoolId: string,
     explicitSignatoryId?: string | null,
-    explicitSignatoryMode?: 'auto' | 'principal' | null
+    explicitSignatoryMode?: 'auto' | 'principal' | null,
+    includeUnpublishedTermComments = false,
   ): Promise<Uint8Array> {
     // Get report card data
     const reportCard = await this.reportCardService.generateReportCard(
@@ -124,7 +125,8 @@ class PDFReportCardService {
       pupilId,
       schoolId,
       explicitSignatoryId ?? null,
-      explicitSignatoryMode ?? null
+      explicitSignatoryMode ?? null,
+      includeUnpublishedTermComments,
     );
     const html = await PDFReportCardService.buildReportCardHtml(reportCard as InlineReportCardData);
     return await PDFReportCardService.renderHtmlToPdf(html);
@@ -583,7 +585,8 @@ class PDFReportCardService {
     assessmentId: string,
     schoolId: string,
     explicitSignatoryId?: string | null,
-    explicitSignatoryMode?: 'auto' | 'principal' | null
+    explicitSignatoryMode?: 'auto' | 'principal' | null,
+    includeUnpublishedTermComments = false,
   ): Promise<Map<string, Uint8Array>> {
     const assessment = await this.prisma.assessment.findFirst({
       where: { id: assessmentId, schoolId },
@@ -609,7 +612,8 @@ class PDFReportCardService {
           result.pupilId,
           schoolId,
           explicitSignatoryId ?? null,
-          explicitSignatoryMode ?? null
+          explicitSignatoryMode ?? null,
+          includeUnpublishedTermComments,
         );
 
         // Get pupil name for filename
