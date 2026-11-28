@@ -90,6 +90,17 @@ export function readReportCardSectionsConfig(value: string | null | undefined): 
   return normalizeReportCardSectionsConfig(JSON.parse(value));
 }
 
+export function resolvePrincipalReportComment(options: {
+  termCommentsEnabled: boolean;
+  termRemark: string | null | undefined;
+  legacyRemark: string | null | undefined;
+  signatoryComment: string | null | undefined;
+}): string | null {
+  const { termCommentsEnabled, termRemark, legacyRemark, signatoryComment } = options;
+  if (termCommentsEnabled) return termRemark || null;
+  return termRemark || signatoryComment || legacyRemark || null;
+}
+
 export function isReportCardRating(value: unknown): value is ReportCardRating {
   return typeof value === 'string' && REPORT_CARD_RATINGS.includes(value as ReportCardRating);
 }

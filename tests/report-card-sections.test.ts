@@ -5,6 +5,7 @@ import {
   DEFAULT_REPORT_CARD_SECTIONS,
   normalizeReportCardSectionsConfig,
   readReportCardSectionsConfig,
+  resolvePrincipalReportComment,
 } from '../src/services/report-card-sections.ts';
 
 describe('report-card section configuration', () => {
@@ -28,6 +29,47 @@ describe('report-card section configuration', () => {
       ...DEFAULT_REPORT_CARD_SECTIONS,
       psychomotorIndicators: Array.from({ length: 13 }, (_, index) => `Skill ${index}`),
     }));
+  });
+});
+
+describe('principal report-card comments', () => {
+  it('uses only the pupil-specific term comment when term comments are enabled', () => {
+    assert.equal(resolvePrincipalReportComment({
+      termCommentsEnabled: true,
+      termRemark: 'Individual progress comment',
+      legacyRemark: 'Keep up the good work',
+      signatoryComment: 'Keep up the good work',
+    }), 'Individual progress comment');
+  });
+
+  it('does not replace a blank pupil-specific term comment with a shared fallback', () => {
+    assert.equal(resolvePrincipalReportComment({
+      termCommentsEnabled: true,
+      termRemark: null,
+      legacyRemark: 'Keep up the good work',
+      signatoryComment: 'Keep up the good work',
+    }), null);
+    assert.equal(resolvePrincipalReportComment({
+      termCommentsEnabled: true,
+      termRemark: '',
+      legacyRemark: 'Keep up the good work',
+      signatoryComment: 'Keep up the good work',
+    }), null);
+  });
+
+  it('preserves legacy fallback behavior when term comments are disabled', () => {
+    assert.equal(resolvePrincipalReportComment({
+      termCommentsEnabled: false,
+      termRemark: null,
+      legacyRemark: 'Legacy remark',
+      signatoryComment: 'Signatory remark',
+    }), 'Signatory remark');
+    assert.equal(resolvePrincipalReportComment({
+      termCommentsEnabled: false,
+      termRemark: null,
+      legacyRemark: 'Legacy remark',
+      signatoryComment: null,
+    }), 'Legacy remark');
   });
 });
 

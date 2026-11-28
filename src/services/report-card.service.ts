@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
-import { buildReportCardAttendanceSummary, isReportCardRating, readReportCardSectionsConfig, type ReportCardAttendanceSummary } from './report-card-sections.js';
+import { buildReportCardAttendanceSummary, isReportCardRating, readReportCardSectionsConfig, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
 import { BulkReportCardGenerationError, generateCompleteBulkReportCards } from './report-card-bulk.js';
 
 interface ReportCardSections {
@@ -472,10 +472,6 @@ class ReportCardService {
     // Get student's class position (should be same across all subjects)
     const classPosition = results[0]?.classPosition || null;
 
-    // principalRemark will be determined from resolved signatory if present,
-    // otherwise fall back to any per-result principalRemark (but never read from School table)
-    let principalRemark: string | null = termPrincipalRemark || results[0]?.principalRemark || null;
-
     // Get teacher remark (from first result with one)
     const teacherRemark =
       termTeacherRemark ||
@@ -542,10 +538,12 @@ class ReportCardService {
       resolvedSignatory = null;
     }
 
-    // If we have a resolved signatory, prefer its comment as the principal remark
-    if (!termPrincipalRemark && resolvedSignatory && (resolvedSignatory as any).comment) {
-      principalRemark = (resolvedSignatory as any).comment ?? principalRemark;
-    }
+    const principalRemark = resolvePrincipalReportComment({
+      termCommentsEnabled: reportCardSections?.principalCommentsEnabled === true,
+      termRemark: termPrincipalRemark,
+      legacyRemark: results[0]?.principalRemark,
+      signatoryComment: resolvedSignatory?.comment,
+    });
 
     return {
       student: {

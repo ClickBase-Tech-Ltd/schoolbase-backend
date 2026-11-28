@@ -181,7 +181,9 @@ class PDFReportCardService {
     const signatorySignatureUrl = (reportCard as any).signatory?.signatureUrl ?? null;
     const signatoryName = (reportCard as any).signatory?.name ?? (reportCard as any).signatory?.title ?? null;
     const signatoryTitle = (reportCard as any).signatory?.title ?? null;
-    const signatoryComment = (reportCard as any).signatory?.comment ?? null;
+    const signatoryComment = reportCard.reportCardSections?.principalCommentsEnabled
+      ? null
+      : (reportCard as any).signatory?.comment ?? null;
     const principalSignatureDataUrl =
       reportCard.principalSignatureDataUrl ?? (await this.fetchAssetDataUrl(signatorySignatureUrl));
 
