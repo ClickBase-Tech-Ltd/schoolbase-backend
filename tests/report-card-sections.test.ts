@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildReportCardAttendanceSummary,
+  canShowClassPosition,
   canShowTermPrincipalComment,
   canShowTermTeacherComment,
   DEFAULT_REPORT_CARD_SECTIONS,
@@ -18,11 +19,23 @@ describe('report-card section configuration', () => {
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.attendanceEnabled, false);
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.teacherCommentsEnabled, false);
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.principalCommentsEnabled, false);
+    assert.equal(DEFAULT_REPORT_CARD_SECTIONS.classPositionEnabled, false);
   });
 
   it('uses defaults only when no saved configuration exists', () => {
     assert.deepEqual(readReportCardSectionsConfig(null), DEFAULT_REPORT_CARD_SECTIONS);
     assert.throws(() => readReportCardSectionsConfig('{invalid'));
+  });
+
+  it('keeps class position disabled for legacy configurations and requires both publication steps', () => {
+    const legacyConfig = { ...DEFAULT_REPORT_CARD_SECTIONS };
+    delete (legacyConfig as Partial<typeof legacyConfig>).classPositionEnabled;
+    assert.equal(readReportCardSectionsConfig(JSON.stringify(legacyConfig)).classPositionEnabled, false);
+    assert.equal(canShowClassPosition(true, true, true, true), true);
+    assert.equal(canShowClassPosition(true, false, true, true), false);
+    assert.equal(canShowClassPosition(true, true, false, true), false);
+    assert.equal(canShowClassPosition(false, true, true, true), false);
+    assert.equal(canShowClassPosition(true, true, true, false), false);
   });
 
   it('rejects invalid flags, duplicate indicators, and excessive indicator lists', () => {

@@ -148,8 +148,20 @@ export class ResultsDomainService {
    */
   async calculateClassPositioning(assessmentId: string, schoolId: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
+      const assessment = await tx.assessment.findFirst({
+        where: { id: assessmentId, schoolId },
+        select: { classId: true },
+      });
+      if (!assessment) {
+        throw new Error('Assessment not found');
+      }
+
       const results = await tx.result.findMany({
-        where: { assessmentId, assessment: { schoolId } },
+        where: {
+          assessmentId,
+          assessment: { schoolId },
+          ...(assessment.classId ? { pupil: { classId: assessment.classId } } : {}),
+        },
         include: { pupil: true },
       });
       const positions = calculateClassPositions(results);

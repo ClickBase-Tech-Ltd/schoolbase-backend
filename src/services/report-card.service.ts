@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
-import { buildReportCardAttendanceSummary, canShowTermPrincipalComment, canShowTermTeacherComment, isReportCardRating, readReportCardSectionsConfig, resolveClassTeacherReportComment, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
+import { buildReportCardAttendanceSummary, canShowClassPosition, canShowTermPrincipalComment, canShowTermTeacherComment, isReportCardRating, readReportCardSectionsConfig, resolveClassTeacherReportComment, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
 import { BulkReportCardGenerationError, generateCompleteBulkReportCards } from './report-card-bulk.js';
 
 interface ReportCardSections {
@@ -11,6 +11,7 @@ interface ReportCardSections {
   attendance?: ReportCardAttendanceSummary;
   teacherCommentsEnabled?: boolean;
   principalCommentsEnabled?: boolean;
+  classPositionEnabled?: boolean;
   termPrincipalRemark?: string | null;
 }
 
@@ -70,6 +71,7 @@ interface ReportCardData {
   subjects: SubjectResult[];
   averageScore: number;
   classPosition: number | null;
+  classSize: number | null;
   totalSubjects: number;
   teacherRemark: string | null;
   principalRemark: string | null;
@@ -340,6 +342,7 @@ class ReportCardService {
     let reportCardSections: ReportCardSections | undefined;
     let termTeacherRemark: string | null = null;
     let termPrincipalRemark: string | null = null;
+    let showClassPosition = false;
     const sectionConfigRecord = await this.prisma.termReportCardConfig.findFirst({
       where: {
         termId: assessment.termId,
@@ -360,11 +363,18 @@ class ReportCardService {
         sectionsPublished,
         includeUnpublishedTermComments,
       );
+      showClassPosition = canShowClassPosition(
+        sectionConfig.classPositionEnabled,
+        sectionsPublished,
+        assessment.status === 'PUBLISHED',
+        Boolean(assessment.classId),
+      );
       reportCardSections = {
         ...(showTeacherComment ? { teacherCommentsEnabled: true } : {}),
         ...(showPrincipalComment
           ? { principalCommentsEnabled: true, termPrincipalRemark: null }
           : {}),
+        ...(showClassPosition ? { classPositionEnabled: true } : {}),
       };
       if (sectionsPublished && sectionConfig.affectiveEnabled) {
         reportCardSections.affective = {};
@@ -486,7 +496,24 @@ class ReportCardService {
         : 0;
 
     // Get student's class position (should be same across all subjects)
-    const classPosition = results[0]?.classPosition || null;
+    const classPosition = showClassPosition
+      ? results.find((result) => result.classPosition !== null)?.classPosition ?? null
+      : null;
+    const rankedPupils = classPosition === null
+      ? []
+      : await this.prisma.result.findMany({
+          where: {
+            assessmentId,
+            classPosition: { not: null },
+            assessment: { schoolId },
+            pupil: { schoolId, classId: classInfo.id },
+          },
+          distinct: ['pupilId'],
+          select: { pupilId: true },
+        });
+    const classSize = classPosition !== null && rankedPupils.some((rankedPupil) => rankedPupil.pupilId === pupilId)
+      ? rankedPupils.length
+      : null;
 
     const teacherRemark = resolveClassTeacherReportComment({
       termCommentsEnabled: reportCardSections?.teacherCommentsEnabled === true,
@@ -600,6 +627,7 @@ class ReportCardService {
       subjects,
       averageScore,
       classPosition,
+      classSize,
       totalSubjects: subjects.length,
       teacherRemark,
       principalRemark,

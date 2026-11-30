@@ -37,6 +37,7 @@ interface ReportCardData {
   }>;
   averageScore: number;
   classPosition: number | null;
+  classSize: number | null;
   totalSubjects: number;
   teacherRemark: string | null;
   principalRemark: string | null;
@@ -225,7 +226,9 @@ class PDFReportCardService {
       `)
       .join('');
 
-    const summaryPosition = reportCard.classPosition ?? '-';
+    const summaryPosition = reportCard.classPosition !== null && reportCard.classSize
+      ? `${PDFReportCardService.formatOrdinal(reportCard.classPosition)} of ${reportCard.classSize}`
+      : null;
     const principalName = signatoryName || 'Principal/Headmaster';
     const showThirdTermHistory = reportCard.term.sortOrder === 3 && reportCard.thirdTermHistory?.entries?.length;
     const thirdTermHistoryHtml = showThirdTermHistory
@@ -487,7 +490,7 @@ class PDFReportCardService {
 
               <div class="summary-grid">
                 <div class="summary-box"><div class="name">Average</div><div class="value">${reportCard.averageScore.toFixed(1)}%</div></div>
-                <div class="summary-box"><div class="name">Position</div><div class="value">${summaryPosition}</div></div>
+                ${summaryPosition ? `<div class="summary-box"><div class="name">Class Position</div><div class="value">${summaryPosition}</div></div>` : ''}
                 <div class="summary-box"><div class="name">Subjects</div><div class="value">${reportCard.totalSubjects}</div></div>
                 <div class="summary-box"><div class="name">Pass Rate</div><div class="value">${reportCard.statistics.passRate.toFixed(0)}%</div></div>
                 ${reportCard.reportCardSections?.attendance ? `<div class="summary-box"><div class="name">Attendance</div><div class="value">${reportCard.reportCardSections.attendance.percentage !== null
@@ -536,6 +539,20 @@ class PDFReportCardService {
         </body>
       </html>
     `;
+  }
+
+  private static formatOrdinal(position: number): string {
+    const remainder = position % 100;
+    const suffix = remainder >= 11 && remainder <= 13
+      ? 'th'
+      : position % 10 === 1
+        ? 'st'
+        : position % 10 === 2
+          ? 'nd'
+          : position % 10 === 3
+            ? 'rd'
+            : 'th';
+    return `${position}${suffix}`;
   }
 
   private static async renderHtmlToPdf(html: string): Promise<Uint8Array> {

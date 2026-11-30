@@ -14,6 +14,7 @@ export interface ReportCardSectionsConfig {
   attendanceEnabled: boolean;
   teacherCommentsEnabled: boolean;
   principalCommentsEnabled: boolean;
+  classPositionEnabled: boolean;
   affectiveIndicators: string[];
   psychomotorIndicators: string[];
 }
@@ -36,6 +37,7 @@ export const DEFAULT_REPORT_CARD_SECTIONS: ReportCardSectionsConfig = {
   attendanceEnabled: false,
   teacherCommentsEnabled: false,
   principalCommentsEnabled: false,
+  classPositionEnabled: false,
   affectiveIndicators: ['Attentiveness', 'Punctuality', 'Neatness', 'Cooperation', 'Self-control'],
   psychomotorIndicators: ['Handwriting', 'Sports', 'Drawing', 'Coordination'],
 };
@@ -46,6 +48,7 @@ const configFlags = [
   'attendanceEnabled',
   'teacherCommentsEnabled',
   'principalCommentsEnabled',
+  'classPositionEnabled',
 ] as const;
 
 function normalizeIndicators(value: unknown, fallback: string[]): string[] {
@@ -70,6 +73,7 @@ export function normalizeReportCardSectionsConfig(input: unknown): ReportCardSec
   }
   const value = input as Record<string, unknown>;
   for (const flag of configFlags) {
+    if (flag === 'classPositionEnabled' && value[flag] === undefined) continue;
     if (typeof value[flag] !== 'boolean') {
       throw new Error(`${flag} must be a boolean`);
     }
@@ -80,6 +84,7 @@ export function normalizeReportCardSectionsConfig(input: unknown): ReportCardSec
     attendanceEnabled: value.attendanceEnabled as boolean,
     teacherCommentsEnabled: value.teacherCommentsEnabled as boolean,
     principalCommentsEnabled: value.principalCommentsEnabled as boolean,
+    classPositionEnabled: (value.classPositionEnabled as boolean | undefined) ?? false,
     affectiveIndicators: normalizeIndicators(value.affectiveIndicators, DEFAULT_REPORT_CARD_SECTIONS.affectiveIndicators),
     psychomotorIndicators: normalizeIndicators(value.psychomotorIndicators, DEFAULT_REPORT_CARD_SECTIONS.psychomotorIndicators),
   };
@@ -104,6 +109,15 @@ export function canShowTermTeacherComment(
   includeUnpublishedComments: boolean,
 ): boolean {
   return commentsEnabled && (sectionsPublished || includeUnpublishedComments);
+}
+
+export function canShowClassPosition(
+  positionEnabled: boolean,
+  sectionsPublished: boolean,
+  resultsPublished: boolean,
+  classScopedAssessment: boolean,
+): boolean {
+  return positionEnabled && sectionsPublished && resultsPublished && classScopedAssessment;
 }
 
 export function resolveClassTeacherReportComment(options: {
