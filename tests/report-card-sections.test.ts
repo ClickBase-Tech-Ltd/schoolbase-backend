@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   buildReportCardAttendanceSummary,
   canShowTermPrincipalComment,
+  canShowTermTeacherComment,
   DEFAULT_REPORT_CARD_SECTIONS,
   normalizeReportCardSectionsConfig,
   readReportCardSectionsConfig,
+  resolveClassTeacherReportComment,
   resolvePrincipalReportComment,
 } from '../src/services/report-card-sections.ts';
 
@@ -81,6 +83,32 @@ describe('principal report-card comments', () => {
       legacyRemark: 'Legacy remark',
       signatoryComment: null,
     }), 'Legacy remark');
+  });
+});
+
+describe('class-teacher report-card comments', () => {
+  it('allows configured comments in staff previews before term-section publication', () => {
+    assert.equal(canShowTermTeacherComment(true, false, true), true);
+    assert.equal(canShowTermTeacherComment(true, false, false), false);
+    assert.equal(canShowTermTeacherComment(false, true, true), false);
+  });
+
+  it('uses only the term-level class-teacher comment', () => {
+    assert.equal(resolveClassTeacherReportComment({
+      termCommentsEnabled: true,
+      termRemark: 'A thoughtful, pupil-specific summary.',
+    }), 'A thoughtful, pupil-specific summary.');
+  });
+
+  it('does not promote subject remarks or blank text to the class-teacher comment', () => {
+    assert.equal(resolveClassTeacherReportComment({
+      termCommentsEnabled: true,
+      termRemark: '  ',
+    }), null);
+    assert.equal(resolveClassTeacherReportComment({
+      termCommentsEnabled: false,
+      termRemark: 'Term comment not enabled',
+    }), null);
   });
 });
 

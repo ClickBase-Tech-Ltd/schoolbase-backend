@@ -207,6 +207,7 @@ class PDFReportCardService {
         : `${sections.attendance.recordedDays} pupil attendance records across ${sections.attendance.classRecordedDays} class attendance days`}</div>${sections.attendance.unavailableReason ? `<div>${this.escapeHtml(sections.attendance.unavailableReason)}</div>` : ''}</div>` : ''}
     ` : '';
 
+    const hasSubjectTeacherRemarks = subjects.some((subject) => subject.teacherRemark || subject.comment);
     const subjectsHtml = subjects
       .map((subject) => `
         <tr>
@@ -217,6 +218,9 @@ class PDFReportCardService {
           <td class="num total">${subject.totalScore.toFixed(1)}</td>
           <td class="grade"><span>${this.escapeHtml(subject.grade)}</span></td>
           <td class="num">${subject.subjectPosition ?? '-'}</td>
+          ${hasSubjectTeacherRemarks
+            ? `<td>${this.escapeHtml(subject.teacherRemark?.trim() || subject.comment?.trim() || '—')}</td>`
+            : ''}
         </tr>
       `)
       .join('');
@@ -472,6 +476,7 @@ class PDFReportCardService {
                       <th>${totalLabel}</th>
                       <th>Grade</th>
                       <th>Position</th>
+                      ${hasSubjectTeacherRemarks ? '<th>Subject Teacher’s Remark</th>' : ''}
                     </tr>
                   </thead>
                   <tbody>
@@ -496,7 +501,7 @@ class PDFReportCardService {
 
               <div class="remarks">
                 ${optionalSectionsHtml}
-                ${reportCard.teacherRemark ? `<div class="remark-box"><div class="remark-title">TEACHER'S REMARK:</div><div>${this.escapeHtml(reportCard.teacherRemark)}</div></div>` : ''}
+                ${reportCard.teacherRemark ? `<div class="remark-box"><div class="remark-title">CLASS TEACHER'S COMMENT:</div><div>${this.escapeHtml(reportCard.teacherRemark)}</div></div>` : ''}
                 ${reportCard.principalRemark ? `<div class="remark-box"><div class="remark-title">PRINCIPAL'S REMARK:</div><div>${this.escapeHtml(reportCard.principalRemark)}</div></div>` : ''}
                 ${thirdTermHistoryHtml}
               </div>

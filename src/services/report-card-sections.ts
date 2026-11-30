@@ -98,6 +98,22 @@ export function canShowTermPrincipalComment(
   return commentsEnabled && (sectionsPublished || includeUnpublishedComments);
 }
 
+export function canShowTermTeacherComment(
+  commentsEnabled: boolean,
+  sectionsPublished: boolean,
+  includeUnpublishedComments: boolean,
+): boolean {
+  return commentsEnabled && (sectionsPublished || includeUnpublishedComments);
+}
+
+export function resolveClassTeacherReportComment(options: {
+  termCommentsEnabled: boolean;
+  termRemark: string | null | undefined;
+}): string | null {
+  if (!options.termCommentsEnabled) return null;
+  return options.termRemark?.trim() || null;
+}
+
 export function resolvePrincipalReportComment(options: {
   termCommentsEnabled: boolean;
   termRemark: string | null | undefined;

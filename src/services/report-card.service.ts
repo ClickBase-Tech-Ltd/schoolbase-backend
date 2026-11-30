@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
-import { buildReportCardAttendanceSummary, canShowTermPrincipalComment, isReportCardRating, readReportCardSectionsConfig, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
+import { buildReportCardAttendanceSummary, canShowTermPrincipalComment, canShowTermTeacherComment, isReportCardRating, readReportCardSectionsConfig, resolveClassTeacherReportComment, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
 import { BulkReportCardGenerationError, generateCompleteBulkReportCards } from './report-card-bulk.js';
 
 interface ReportCardSections {
@@ -355,8 +355,13 @@ class ReportCardService {
         sectionsPublished,
         includeUnpublishedTermComments,
       );
+      const showTeacherComment = canShowTermTeacherComment(
+        sectionConfig.teacherCommentsEnabled,
+        sectionsPublished,
+        includeUnpublishedTermComments,
+      );
       reportCardSections = {
-        ...(sectionsPublished && sectionConfig.teacherCommentsEnabled ? { teacherCommentsEnabled: true } : {}),
+        ...(showTeacherComment ? { teacherCommentsEnabled: true } : {}),
         ...(showPrincipalComment
           ? { principalCommentsEnabled: true, termPrincipalRemark: null }
           : {}),
@@ -397,12 +402,12 @@ class ReportCardService {
           }
         }
       }
-      if ((sectionsPublished && sectionConfig.teacherCommentsEnabled) || showPrincipalComment) {
+      if (showTeacherComment || showPrincipalComment) {
         const comments = await this.prisma.termReportCardComment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
           select: { teacherRemark: true, principalRemark: true },
         });
-        if (sectionsPublished && sectionConfig.teacherCommentsEnabled) termTeacherRemark = comments?.teacherRemark ?? null;
+        if (showTeacherComment) termTeacherRemark = comments?.teacherRemark ?? null;
         if (showPrincipalComment) {
           termPrincipalRemark = comments?.principalRemark ?? null;
           reportCardSections.termPrincipalRemark = termPrincipalRemark;
@@ -483,12 +488,10 @@ class ReportCardService {
     // Get student's class position (should be same across all subjects)
     const classPosition = results[0]?.classPosition || null;
 
-    // Get teacher remark (from first result with one)
-    const teacherRemark =
-      termTeacherRemark ||
-      results.find((r) => r.teacherRemark)?.teacherRemark ||
-      results[0]?.comment ||
-      null;
+    const teacherRemark = resolveClassTeacherReportComment({
+      termCommentsEnabled: reportCardSections?.teacherCommentsEnabled === true,
+      termRemark: termTeacherRemark,
+    });
     const publishedAt = results.find((r) => r.publishedAt)?.publishedAt?.toISOString() ?? null;
 
     const gradingScaleRows = await this.prisma.gradingScale.findMany({
