@@ -7,6 +7,7 @@ import { Router, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import ReportCardService from '../services/report-card.service.js';
+import PDFReportCardService from '../services/pdf-report-card.service.js';
 import { sendAdmissionApplicantEmail, sendPlatformCommunicationEmail } from '../services/email.js';
 import { CommunicationService, RulesEngine, TemplateEngine, RecipientResolver, DeliveryQueue, DriverManager, EmailDriver, WhatsAppDriver } from '../communications/index.js';
 import baileysSessionManager from '../communications/whatsapp-baileys.js';
@@ -58,6 +59,7 @@ type ExtendedPrismaClient = PrismaClient & {
 
 const router = Router();
 const prisma = new PrismaClient() as ExtendedPrismaClient;
+const pdfReportCardService = new PDFReportCardService(prisma);
 const publicAdmissionRetryStore = new AdmissionDeliveryRetryStore(prisma);
 const adApplicationAttempts = new Map<string, number[]>();
 
@@ -1032,6 +1034,118 @@ router.get('/videos/:id', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error fetching public video:', error);
     res.status(500).json({ error: 'Failed to fetch video' });
+  }
+});
+
+router.post('/results/check/pdf', async (req: Request, res: Response) => {
+  try {
+    const schoolCode = String(req.body?.schoolCode ?? '').trim().toLowerCase();
+    const admissionNo = String(req.body?.admissionNo ?? '').trim();
+    const pin = String(req.body?.pin ?? '').trim();
+    const assessmentId = String(req.body?.assessmentId ?? '').trim();
+
+    if (!schoolCode || !admissionNo || !assessmentId) {
+      return res.status(400).json({ error: 'School code, admission number, and assessment are required' });
+    }
+
+    const school = await resolveSchoolForPublicResultCheck(prisma, schoolCode);
+    if (!school) {
+      return res.status(404).json({ error: 'School not found for the provided school code' });
+    }
+    if (school.resultAccessMode === 'PARENT_PORTAL_ONLY') {
+      return res.status(403).json({ error: 'This school only allows parent-portal result access' });
+    }
+    if (school.resultAccessPinEnabled && !pin) {
+      return res.status(403).json({ error: 'PIN is required to download results', requiresPin: true });
+    }
+
+    const pupil = await prisma.pupil.findFirst({
+      where: { schoolId: school.id, admissionNo },
+      select: { id: true, class: { select: { phase: true } } },
+    });
+    if (!pupil?.class) {
+      return res.status(404).json({ error: 'Student record not found for the supplied admission number' });
+    }
+
+    const assessment = await prisma.assessment.findFirst({
+      where: {
+        id: assessmentId,
+        schoolId: school.id,
+        phase: pupil.class.phase,
+        status: 'PUBLISHED',
+      },
+      include: { term: { select: { id: true, name: true } } },
+    });
+    if (!assessment) {
+      return res.status(404).json({ error: 'Published result not found for this student' });
+    }
+
+    const hasResult = await prisma.result.findFirst({
+      where: { assessmentId: assessment.id, pupilId: pupil.id },
+      select: { id: true },
+    });
+    if (!hasResult) {
+      return res.status(404).json({ error: 'Published result not found for this student' });
+    }
+
+    if (school.resultAccessPinEnabled) {
+      const candidates = await prisma.resultPin.findMany({
+        where: {
+          schoolId: school.id,
+          status: 'ACTIVE',
+          OR: [{ studentId: pupil.id }, { studentId: null }],
+          AND: [
+            { OR: [{ assessmentId: null }, { assessmentId: assessment.id }] },
+            { OR: [{ termId: null }, { termId: assessment.termId }] },
+          ],
+        },
+        select: { id: true, pinHash: true, type: true, studentId: true, expiresAt: true },
+        orderBy: { generatedAt: 'desc' },
+      });
+
+      let matchedPin: (typeof candidates)[number] | null = null;
+      for (const candidate of candidates) {
+        if (candidate.expiresAt && candidate.expiresAt.getTime() < Date.now()) continue;
+        if (await bcrypt.compare(pin, candidate.pinHash)) {
+          matchedPin = candidate;
+          break;
+        }
+      }
+
+      if (!matchedPin) {
+        return res.status(403).json({ error: 'The supplied PIN is invalid or has expired' });
+      }
+      if (matchedPin.type === 'GENERIC' && !matchedPin.studentId) {
+        await prisma.resultPin.update({
+          where: { id: matchedPin.id },
+          data: { studentId: pupil.id, assignedAt: new Date() },
+        });
+      }
+    }
+
+    const pdf = await pdfReportCardService.generateReportCardPDF(
+      assessment.id,
+      pupil.id,
+      school.id,
+      null,
+      null,
+      true,
+    );
+    const student = await prisma.pupil.findUnique({
+      where: { id: pupil.id },
+      select: { firstName: true, lastName: true },
+    });
+    const filename = `${student?.lastName ?? 'student'}_${student?.firstName ?? ''}_${assessment.term?.name ?? 'report'}`
+      .replace(/[^a-zA-Z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}.pdf"`);
+    res.setHeader('Content-Length', pdf.length);
+    return res.send(Buffer.from(pdf));
+  } catch (error) {
+    console.error('Error generating public report card PDF:', error);
+    return res.status(500).json({ error: 'Failed to generate report card PDF' });
   }
 });
 
