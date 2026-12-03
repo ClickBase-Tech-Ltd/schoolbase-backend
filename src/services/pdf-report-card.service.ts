@@ -658,10 +658,25 @@ class PDFReportCardService {
       const page = await browser.newPage();
       await page.setViewport({ width: 1240, height: 1754, deviceScaleFactor: 2 });
       await page.setContent(html, { waitUntil: 'networkidle0' });
+      await page.emulateMediaType('print');
+      const printScale = await page.evaluate(() => {
+        const browserGlobal = globalThis as typeof globalThis & {
+          document: {
+            querySelector: (selector: string) => {
+              getBoundingClientRect: () => { height: number };
+            } | null;
+          };
+        };
+        const card = browserGlobal.document.querySelector('.card');
+        if (!card) throw new Error('Report card content was not rendered');
+        const availableHeight = (291 * 96) / 25.4;
+        return Math.max(0.1, Math.min(1, availableHeight / card.getBoundingClientRect().height));
+      });
       const pdf = await page.pdf({
         format: 'A4',
         printBackground: true,
         preferCSSPageSize: true,
+        scale: printScale,
         margin: { top: '0', right: '0', bottom: '0', left: '0' },
       });
       await page.close();

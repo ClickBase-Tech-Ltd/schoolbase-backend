@@ -94,7 +94,9 @@ router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
       schoolId,
       explicitSignatoryId ?? null,
       explicitSignatoryMode === 'principal' ? 'principal' : null,
-      role === 'SCHOOL_ADMIN' || role === 'TEACHER',
+      role === 'SCHOOL_ADMIN'
+        || role === 'TEACHER'
+        || (role === 'PARENT' && assessment.status === 'PUBLISHED'),
     );
 
     // Set response headers

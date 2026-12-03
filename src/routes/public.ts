@@ -1136,7 +1136,14 @@ router.post('/results/check', async (req: Request, res: Response) => {
       const reportCards = await Promise.all(
         assessments.map(async (assessment) => {
           try {
-            const reportCardData = await reportCardService.generateReportCard(assessment.id, pupil.id, school.id);
+            const reportCardData = await reportCardService.generateReportCard(
+              assessment.id,
+              pupil.id,
+              school.id,
+              null,
+              null,
+              true,
+            );
             return {
               assessmentId: assessment.id,
               ...reportCardData,
@@ -1297,7 +1304,14 @@ router.post('/results/check', async (req: Request, res: Response) => {
     const reportCards = await Promise.all(
       assessments.map(async (assessment) => {
         try {
-          const reportCardData = await reportCardService.generateReportCard(assessment.id, pupil.id, school.id);
+          const reportCardData = await reportCardService.generateReportCard(
+            assessment.id,
+            pupil.id,
+            school.id,
+            null,
+            null,
+            true,
+          );
           return {
             assessmentId: assessment.id,
             ...reportCardData,

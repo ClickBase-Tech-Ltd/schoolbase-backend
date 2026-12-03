@@ -33,6 +33,16 @@ router.get('/:assessmentId/:pupilId', async (req: AuthenticatedRequest, res) => 
 
     const explicitSignatoryId = req.query.signatoryId as string | undefined;
     const explicitSignatoryMode = (req.query.signatoryMode as string | undefined) ?? null;
+    let includeUnpublishedTermSections =
+      req.user?.role === 'SCHOOL_ADMIN' || req.user?.role === 'TEACHER';
+
+    if (req.user?.role === 'PARENT') {
+      const assessment = await prisma.assessment.findFirst({
+        where: { id: assessmentId, schoolId },
+        select: { status: true },
+      });
+      includeUnpublishedTermSections = assessment?.status === 'PUBLISHED';
+    }
 
     const reportCard = await reportCardService.generateReportCard(
       assessmentId,
@@ -40,7 +50,7 @@ router.get('/:assessmentId/:pupilId', async (req: AuthenticatedRequest, res) => 
       schoolId,
       explicitSignatoryId ?? null,
       explicitSignatoryMode === 'principal' ? 'principal' : null,
-      req.user?.role === 'SCHOOL_ADMIN' || req.user?.role === 'TEACHER',
+      includeUnpublishedTermSections,
     );
 
     res.json(reportCard);
