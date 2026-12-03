@@ -15,6 +15,7 @@ export interface ReportCardSectionsConfig {
   teacherCommentsEnabled: boolean;
   principalCommentsEnabled: boolean;
   classPositionEnabled: boolean;
+  nextTermBeginsEnabled: boolean;
   affectiveIndicators: string[];
   psychomotorIndicators: string[];
 }
@@ -38,6 +39,7 @@ export const DEFAULT_REPORT_CARD_SECTIONS: ReportCardSectionsConfig = {
   teacherCommentsEnabled: false,
   principalCommentsEnabled: false,
   classPositionEnabled: false,
+  nextTermBeginsEnabled: false,
   affectiveIndicators: ['Attentiveness', 'Punctuality', 'Neatness', 'Cooperation', 'Self-control'],
   psychomotorIndicators: ['Handwriting', 'Sports', 'Drawing', 'Coordination'],
 };
@@ -49,6 +51,7 @@ const configFlags = [
   'teacherCommentsEnabled',
   'principalCommentsEnabled',
   'classPositionEnabled',
+  'nextTermBeginsEnabled',
 ] as const;
 
 function normalizeIndicators(value: unknown, fallback: string[]): string[] {
@@ -73,7 +76,7 @@ export function normalizeReportCardSectionsConfig(input: unknown): ReportCardSec
   }
   const value = input as Record<string, unknown>;
   for (const flag of configFlags) {
-    if (flag === 'classPositionEnabled' && value[flag] === undefined) continue;
+    if ((flag === 'classPositionEnabled' || flag === 'nextTermBeginsEnabled') && value[flag] === undefined) continue;
     if (typeof value[flag] !== 'boolean') {
       throw new Error(`${flag} must be a boolean`);
     }
@@ -85,6 +88,7 @@ export function normalizeReportCardSectionsConfig(input: unknown): ReportCardSec
     teacherCommentsEnabled: value.teacherCommentsEnabled as boolean,
     principalCommentsEnabled: value.principalCommentsEnabled as boolean,
     classPositionEnabled: (value.classPositionEnabled as boolean | undefined) ?? false,
+    nextTermBeginsEnabled: (value.nextTermBeginsEnabled as boolean | undefined) ?? false,
     affectiveIndicators: normalizeIndicators(value.affectiveIndicators, DEFAULT_REPORT_CARD_SECTIONS.affectiveIndicators),
     psychomotorIndicators: normalizeIndicators(value.psychomotorIndicators, DEFAULT_REPORT_CARD_SECTIONS.psychomotorIndicators),
   };

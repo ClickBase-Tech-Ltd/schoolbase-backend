@@ -47,11 +47,13 @@ interface ReportCardData {
   totalSubjects: number;
   teacherRemark: string | null;
   principalRemark: string | null;
+  nextTermBegins?: string | null;
   reportCardSections?: {
     affective?: Record<string, string>;
     psychomotor?: Record<string, string>;
     teacherCommentsEnabled?: boolean;
     principalCommentsEnabled?: boolean;
+    nextTermBeginsEnabled?: boolean;
     termPrincipalRemark?: string | null;
     attendance?: {
       present: number;
@@ -233,6 +235,9 @@ class PDFReportCardService {
         : '<div>Not assessed</div>'
       : '';
     const sections = reportCard.reportCardSections;
+    const nextTermBeginsHtml = sections?.nextTermBeginsEnabled && reportCard.nextTermBegins
+      ? `<div class="next-term">NEXT TERM BEGINS: <strong>${new Date(reportCard.nextTermBegins).toLocaleDateString('en-NG', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</strong></div>`
+      : '';
     const optionalSectionsHtml = sections ? `
       ${sections.affective || sections.psychomotor ? '<p class="section-title">PERSONAL DEVELOPMENT</p>' : ''}
       ${sections.affective ? `<div class="remark-box"><div class="remark-title">AFFECTIVE DEVELOPMENT</div>${formatRatings(sections.affective)}</div>` : ''}
@@ -501,6 +506,14 @@ class PDFReportCardService {
               font-size: 9px;
               color: #6b7280;
             }
+            .next-term {
+              margin: 5px 0;
+              padding: 5px 8px;
+              border: 1px solid #d1d5db;
+              text-align: center;
+              font-size: 10px;
+              color: #111827;
+            }
           </style>
         </head>
         <body>
@@ -620,6 +633,7 @@ class PDFReportCardService {
               </div>
 
               <div class="footer-note">
+                ${nextTermBeginsHtml}
                 <div>Verification Code: ${this.escapeHtml(reportCard.student.id.slice(0, 8).toUpperCase())}</div>
                 <div>Generated on ${new Date().toLocaleString()}</div>
               </div>

@@ -21,6 +21,7 @@ describe('report-card section configuration', () => {
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.teacherCommentsEnabled, false);
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.principalCommentsEnabled, false);
     assert.equal(DEFAULT_REPORT_CARD_SECTIONS.classPositionEnabled, false);
+    assert.equal(DEFAULT_REPORT_CARD_SECTIONS.nextTermBeginsEnabled, false);
   });
 
   it('uses defaults only when no saved configuration exists', () => {
@@ -31,7 +32,9 @@ describe('report-card section configuration', () => {
   it('keeps class position disabled for legacy configurations and gates parent visibility on setting and result publication', () => {
     const legacyConfig = { ...DEFAULT_REPORT_CARD_SECTIONS };
     delete (legacyConfig as Partial<typeof legacyConfig>).classPositionEnabled;
+    delete (legacyConfig as Partial<typeof legacyConfig>).nextTermBeginsEnabled;
     assert.equal(readReportCardSectionsConfig(JSON.stringify(legacyConfig)).classPositionEnabled, false);
+    assert.equal(readReportCardSectionsConfig(JSON.stringify(legacyConfig)).nextTermBeginsEnabled, false);
     assert.equal(canShowClassPosition(true, true), true);
     assert.equal(canShowClassPosition(true, false), false);
     assert.equal(canShowClassPosition(true, false, true), true);

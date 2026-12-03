@@ -12,6 +12,7 @@ interface ReportCardSections {
   teacherCommentsEnabled?: boolean;
   principalCommentsEnabled?: boolean;
   classPositionEnabled?: boolean;
+  nextTermBeginsEnabled?: boolean;
   termPrincipalRemark?: string | null;
 }
 
@@ -78,6 +79,7 @@ interface ReportCardData {
   reportCardSections?: ReportCardSections;
   previewMode?: boolean;
   publishedAt?: string | null;
+  nextTermBegins?: string | null;
   statistics: {
     highestScore: number;
     lowestScore: number;
@@ -110,6 +112,41 @@ class ReportCardService {
 
   constructor(prismaClient?: PrismaClient) {
     this.prisma = prismaClient || new PrismaClient();
+  }
+
+  private async getNextTermStartDate(
+    schoolId: string,
+    termId: string,
+  ): Promise<Date | null> {
+    const academicYears = await this.prisma.academicYear.findMany({
+      where: { schoolId },
+      select: {
+        id: true,
+        name: true,
+        createdAt: true,
+        terms: {
+          orderBy: { sortOrder: 'asc' },
+          select: { id: true, startsOn: true },
+        },
+      },
+    });
+    const yearStart = (name: string) => {
+      const match = name.match(/\b(?:19|20)\d{2}\b/);
+      return match ? Number(match[0]) : null;
+    };
+    academicYears.sort((left, right) => {
+      const leftStart = yearStart(left.name);
+      const rightStart = yearStart(right.name);
+      if (leftStart !== null && rightStart !== null && leftStart !== rightStart) {
+        return leftStart - rightStart;
+      }
+      return left.createdAt.getTime() - right.createdAt.getTime();
+    });
+
+    const orderedTerms = academicYears.flatMap((year) => year.terms);
+    const currentTermIndex = orderedTerms.findIndex((term) => term.id === termId);
+    if (currentTermIndex < 0) return null;
+    return orderedTerms[currentTermIndex + 1]?.startsOn ?? null;
   }
 
   private async calculateGrade(schoolId: string, totalScore: number): Promise<string> {
@@ -343,6 +380,7 @@ class ReportCardService {
     let reportCardSections: ReportCardSections | undefined;
     let termTeacherRemark: string | null = null;
     let termPrincipalRemark: string | null = null;
+    let nextTermBegins: string | null = null;
     let showClassPosition = false;
     const sectionConfigRecord = await this.prisma.termReportCardConfig.findFirst({
       where: {
@@ -355,6 +393,18 @@ class ReportCardService {
       const sectionConfig = readReportCardSectionsConfig(
         sectionConfigRecord?.configData ?? school.reportCardSectionDefaults,
       );
+      const showNextTermBegins = canShowConfiguredTermSection(
+        sectionConfig.nextTermBeginsEnabled,
+        sectionsPublished,
+        includeUnpublishedTermSections,
+      );
+      if (showNextTermBegins) {
+        const nextTermStart = await this.getNextTermStartDate(
+          schoolId,
+          assessment.termId,
+        );
+        nextTermBegins = nextTermStart?.toISOString() ?? null;
+      }
       const showPrincipalComment = canShowTermPrincipalComment(
         sectionConfig.principalCommentsEnabled,
         sectionsPublished,
@@ -391,6 +441,7 @@ class ReportCardService {
           ? { principalCommentsEnabled: true, termPrincipalRemark: null }
           : {}),
         ...(showClassPosition ? { classPositionEnabled: true } : {}),
+        ...(showNextTermBegins ? { nextTermBeginsEnabled: true } : {}),
       };
       if (showAffective) {
         reportCardSections.affective = {};
@@ -654,6 +705,7 @@ class ReportCardService {
       previewMode: includeUnpublishedTermSections
         && assessment.status !== 'PUBLISHED',
       publishedAt,
+      nextTermBegins,
       statistics: {
         highestScore: validScores.length > 0 ? Math.max(...validScores) : 0,
         lowestScore: validScores.length > 0 ? Math.min(...validScores) : 0,
