@@ -315,7 +315,7 @@ class PDFReportCardService {
             }
             .page {
               width: 100%;
-              margin: 0;
+              margin: 5mm 0 0;
             }
             .card {
               border: 1px solid #111827;
@@ -669,7 +669,7 @@ class PDFReportCardService {
         };
         const card = browserGlobal.document.querySelector('.card');
         if (!card) throw new Error('Report card content was not rendered');
-        const availableHeight = (291 * 96) / 25.4;
+        const availableHeight = (286 * 96) / 25.4;
         return Math.max(0.1, Math.min(1, availableHeight / card.getBoundingClientRect().height));
       });
       const pdf = await page.pdf({
@@ -689,10 +689,19 @@ class PDFReportCardService {
   private static resolveChromeExecutable(): string {
     const candidates = [
       process.env.CHROME_PATH,
+      process.env.CHROME_EXECUTABLE_PATH,
+      process.env.PUPPETEER_EXECUTABLE_PATH,
+      process.env.GOOGLE_CHROME_BIN,
+      process.env.CHROMIUM_BIN,
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
       '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       '/Applications/Google Chrome 2.app/Contents/MacOS/Google Chrome',
       '/Applications/Chromium.app/Contents/MacOS/Chromium',
-    ].filter(Boolean) as string[];
+    ].filter((candidate): candidate is string => Boolean(candidate));
 
     for (const candidate of candidates) {
       if (candidate && fs.existsSync(candidate)) {
@@ -700,7 +709,7 @@ class PDFReportCardService {
       }
     }
 
-    throw new Error('Chrome executable not found. Set CHROME_PATH to your local Chrome binary.');
+    throw new Error('Chrome executable not found. Set CHROME_PATH or PUPPETEER_EXECUTABLE_PATH to the Chrome binary.');
   }
 
   /**
