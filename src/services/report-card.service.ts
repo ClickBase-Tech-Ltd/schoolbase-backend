@@ -525,7 +525,10 @@ class ReportCardService {
             assessmentId,
             classPosition: { not: null },
             assessment: { schoolId },
-            pupil: { schoolId, classId: classInfo.id },
+            pupil: {
+              schoolId,
+              ...(assessment.classId ? { classId: assessment.classId } : {}),
+            },
           },
           distinct: ['pupilId'],
           select: { pupilId: true },

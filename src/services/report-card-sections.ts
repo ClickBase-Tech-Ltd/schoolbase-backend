@@ -126,12 +126,14 @@ export function canShowClassPosition(
   classScopedAssessment: boolean,
   includeUnpublishedPreview = false,
 ): boolean {
-  return classScopedAssessment
-    && (includeUnpublishedPreview || (
+  return includeUnpublishedPreview || (
+    classScopedAssessment
+    && (
       positionEnabled
       && sectionsPublished
       && resultsPublished
-    ));
+    )
+  );
 }
 
 export function resolveClassTeacherReportComment(options: {

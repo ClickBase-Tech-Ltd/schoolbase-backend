@@ -261,8 +261,8 @@ class PDFReportCardService {
       `)
       .join('');
 
-    const summaryPosition = reportCard.classPosition !== null && reportCard.classSize
-      ? `${PDFReportCardService.formatOrdinal(reportCard.classPosition)} of ${reportCard.classSize}`
+    const summaryPosition = reportCard.classPosition !== null
+      ? `${PDFReportCardService.formatOrdinal(reportCard.classPosition)}${reportCard.classSize ? ` of ${reportCard.classSize}` : ''}`
       : null;
     const principalName = signatoryName || 'Principal/Headmaster';
     const showThirdTermHistory = reportCard.term.sortOrder === 3 && reportCard.thirdTermHistory?.entries?.length;
