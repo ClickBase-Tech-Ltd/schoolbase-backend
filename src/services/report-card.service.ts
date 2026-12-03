@@ -2,7 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
-import { buildReportCardAttendanceSummary, canShowClassPosition, canShowTermPrincipalComment, canShowTermTeacherComment, isReportCardRating, readReportCardSectionsConfig, resolveClassTeacherReportComment, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
+import { buildReportCardAttendanceSummary, canShowClassPosition, canShowConfiguredTermSection, canShowTermPrincipalComment, canShowTermTeacherComment, isReportCardRating, readReportCardSectionsConfig, resolveClassTeacherReportComment, resolvePrincipalReportComment, type ReportCardAttendanceSummary } from './report-card-sections.js';
 import { BulkReportCardGenerationError, generateCompleteBulkReportCards } from './report-card-bulk.js';
 
 interface ReportCardSections {
@@ -76,6 +76,7 @@ interface ReportCardData {
   teacherRemark: string | null;
   principalRemark: string | null;
   reportCardSections?: ReportCardSections;
+  previewMode?: boolean;
   publishedAt?: string | null;
   statistics: {
     highestScore: number;
@@ -286,7 +287,7 @@ class ReportCardService {
     schoolId: string,
     explicitSignatoryId?: string | null,
     explicitSignatoryMode?: 'auto' | 'principal' | null,
-    includeUnpublishedTermComments = false,
+    includeUnpublishedTermSections = false,
   ): Promise<ReportCardData> {
     // Get assessment with all details
     const assessment = await this.prisma.assessment.findFirst({
@@ -347,27 +348,45 @@ class ReportCardService {
       where: {
         termId: assessment.termId,
         schoolId,
-        ...(!includeUnpublishedTermComments ? { publishedAt: { not: null } } : {}),
+        ...(!includeUnpublishedTermSections ? { publishedAt: { not: null } } : {}),
       },
     });
-    if (sectionConfigRecord) {
-      const sectionsPublished = Boolean(sectionConfigRecord.publishedAt);
-      const sectionConfig = readReportCardSectionsConfig(sectionConfigRecord.configData);
+    if (sectionConfigRecord || includeUnpublishedTermSections) {
+      const sectionsPublished = Boolean(sectionConfigRecord?.publishedAt);
+      const sectionConfig = readReportCardSectionsConfig(
+        sectionConfigRecord?.configData ?? school.reportCardSectionDefaults,
+      );
       const showPrincipalComment = canShowTermPrincipalComment(
         sectionConfig.principalCommentsEnabled,
         sectionsPublished,
-        includeUnpublishedTermComments,
+        includeUnpublishedTermSections,
       );
       const showTeacherComment = canShowTermTeacherComment(
         sectionConfig.teacherCommentsEnabled,
         sectionsPublished,
-        includeUnpublishedTermComments,
+        includeUnpublishedTermSections,
       );
       showClassPosition = canShowClassPosition(
         sectionConfig.classPositionEnabled,
         sectionsPublished,
         assessment.status === 'PUBLISHED',
         Boolean(assessment.classId),
+        includeUnpublishedTermSections,
+      );
+      const showAffective = canShowConfiguredTermSection(
+        sectionConfig.affectiveEnabled,
+        sectionsPublished,
+        includeUnpublishedTermSections,
+      );
+      const showPsychomotor = canShowConfiguredTermSection(
+        sectionConfig.psychomotorEnabled,
+        sectionsPublished,
+        includeUnpublishedTermSections,
+      );
+      const showAttendance = canShowConfiguredTermSection(
+        sectionConfig.attendanceEnabled,
+        sectionsPublished,
+        includeUnpublishedTermSections,
       );
       reportCardSections = {
         ...(showTeacherComment ? { teacherCommentsEnabled: true } : {}),
@@ -376,7 +395,7 @@ class ReportCardService {
           : {}),
         ...(showClassPosition ? { classPositionEnabled: true } : {}),
       };
-      if (sectionsPublished && sectionConfig.affectiveEnabled) {
+      if (showAffective) {
         reportCardSections.affective = {};
         const record = await this.prisma.behaviourAssessment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
@@ -394,7 +413,7 @@ class ReportCardService {
           }
         }
       }
-      if (sectionsPublished && sectionConfig.psychomotorEnabled) {
+      if (showPsychomotor) {
         reportCardSections.psychomotor = {};
         const record = await this.prisma.psychomotorAssessment.findUnique({
           where: { pupilId_termId: { pupilId, termId: assessment.termId } },
@@ -423,7 +442,7 @@ class ReportCardService {
           reportCardSections.termPrincipalRemark = termPrincipalRemark;
         }
       }
-      if (sectionsPublished && sectionConfig.attendanceEnabled) {
+      if (showAttendance) {
         const startsOn = assessment.term?.startsOn;
         const endsOn = assessment.term?.endsOn;
         if (!startsOn || !endsOn || startsOn > endsOn) {
@@ -632,6 +651,8 @@ class ReportCardService {
       teacherRemark,
       principalRemark,
       reportCardSections,
+      previewMode: includeUnpublishedTermSections
+        && (assessment.status !== 'PUBLISHED' || !sectionConfigRecord?.publishedAt),
       publishedAt,
       statistics: {
         highestScore: validScores.length > 0 ? Math.max(...validScores) : 0,
@@ -650,7 +671,7 @@ class ReportCardService {
     schoolId: string,
     explicitSignatoryId?: string | null,
     explicitSignatoryMode?: 'auto' | 'principal' | null,
-    includeUnpublishedTermComments = false,
+    includeUnpublishedTermSections = false,
   ): Promise<ReportCardData[]> {
     // Get assessment
     const assessment = await this.prisma.assessment.findFirst({
@@ -678,7 +699,7 @@ class ReportCardService {
           schoolId,
           explicitSignatoryId ?? null,
           explicitSignatoryMode ?? null,
-          includeUnpublishedTermComments,
+          includeUnpublishedTermSections,
         ),
       );
     } catch (error) {

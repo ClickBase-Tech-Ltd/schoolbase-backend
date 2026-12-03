@@ -13,6 +13,7 @@ interface ReportCardData {
     dateOfBirth: string | null;
     photoUrl: string | null;
   };
+  previewMode?: boolean;
   school: {
     id: string;
     name: string;
@@ -118,7 +119,7 @@ class PDFReportCardService {
     schoolId: string,
     explicitSignatoryId?: string | null,
     explicitSignatoryMode?: 'auto' | 'principal' | null,
-    includeUnpublishedTermComments = false,
+    includeUnpublishedTermSections = false,
   ): Promise<Uint8Array> {
     // Get report card data
     const reportCard = await this.reportCardService.generateReportCard(
@@ -127,7 +128,7 @@ class PDFReportCardService {
       schoolId,
       explicitSignatoryId ?? null,
       explicitSignatoryMode ?? null,
-      includeUnpublishedTermComments,
+      includeUnpublishedTermSections,
     );
     const html = await PDFReportCardService.buildReportCardHtml(reportCard as InlineReportCardData);
     return await PDFReportCardService.renderHtmlToPdf(html);
@@ -203,10 +204,15 @@ class PDFReportCardService {
     const optionalSectionsHtml = sections ? `
       ${sections.affective ? `<div class="remark-box"><div class="remark-title">AFFECTIVE DEVELOPMENT</div>${formatRatings(sections.affective)}</div>` : ''}
       ${sections.psychomotor ? `<div class="remark-box"><div class="remark-title">PSYCHOMOTOR SKILLS</div>${formatRatings(sections.psychomotor)}</div>` : ''}
-      ${sections.attendance && sections.attendance.classRecordedDays > 0 ? `<div class="remark-box"><div class="remark-title">ATTENDANCE</div><div>${sections.attendance.percentage !== null
-        ? `${sections.attendance.percentage}% (${sections.attendance.present + sections.attendance.late} of ${sections.attendance.present + sections.attendance.late + sections.attendance.absent} recorded school days)`
-        : `${sections.attendance.recordedDays} pupil attendance records across ${sections.attendance.classRecordedDays} class attendance days`}</div>${sections.attendance.unavailableReason ? `<div>${this.escapeHtml(sections.attendance.unavailableReason)}</div>` : ''}</div>` : ''}
+      ${sections.attendance ? `<div class="remark-box"><div class="remark-title">ATTENDANCE</div><div>${sections.attendance.classRecordedDays === 0
+        ? 'No attendance has been recorded for this class during the term'
+        : sections.attendance.percentage !== null
+          ? `${sections.attendance.percentage}% (${sections.attendance.present + sections.attendance.late} of ${sections.attendance.present + sections.attendance.late + sections.attendance.absent} recorded school days)`
+          : `${sections.attendance.recordedDays} pupil attendance records across ${sections.attendance.classRecordedDays} class attendance days`}</div>${sections.attendance.unavailableReason ? `<div>${this.escapeHtml(sections.attendance.unavailableReason)}</div>` : ''}</div>` : ''}
     ` : '';
+    const previewBannerHtml = reportCard.previewMode
+      ? '<div class="preview-banner">STAFF PREVIEW — NOT PUBLISHED</div>'
+      : '';
 
     const hasSubjectTeacherRemarks = subjects.some((subject) => subject.teacherRemark || subject.comment);
     const subjectsHtml = subjects
@@ -295,6 +301,17 @@ class PDFReportCardService {
               padding-bottom: 10px;
               border-bottom: 2px solid #111827;
               margin-bottom: 14px;
+            }
+            .preview-banner {
+              margin: 0 0 14px;
+              padding: 7px 10px;
+              border: 1px solid #d97706;
+              background: #fffbeb;
+              color: #92400e;
+              text-align: center;
+              font-size: 10px;
+              font-weight: 700;
+              letter-spacing: 0.08em;
             }
             .logo {
               width: 80px;
@@ -452,6 +469,7 @@ class PDFReportCardService {
                   <div><strong>DATE</strong>${new Date().toLocaleDateString()}</div>
                 </div>
               </div>
+              ${previewBannerHtml}
 
               <div class="student">
                 <div class="photo">
@@ -493,10 +511,10 @@ class PDFReportCardService {
                 ${summaryPosition ? `<div class="summary-box"><div class="name">Class Position</div><div class="value">${summaryPosition}</div></div>` : ''}
                 <div class="summary-box"><div class="name">Subjects</div><div class="value">${reportCard.totalSubjects}</div></div>
                 <div class="summary-box"><div class="name">Pass Rate</div><div class="value">${reportCard.statistics.passRate.toFixed(0)}%</div></div>
-                ${reportCard.reportCardSections?.attendance ? `<div class="summary-box"><div class="name">Attendance</div><div class="value">${reportCard.reportCardSections.attendance.percentage !== null
-                  ? `${reportCard.reportCardSections.attendance.percentage}%`
-                  : reportCard.reportCardSections.attendance.classRecordedDays === 0
-                    ? 'No records'
+                ${reportCard.reportCardSections?.attendance ? `<div class="summary-box"><div class="name">Attendance</div><div class="value">${reportCard.reportCardSections.attendance.classRecordedDays === 0
+                  ? 'No records'
+                  : reportCard.reportCardSections.attendance.percentage !== null
+                    ? `${reportCard.reportCardSections.attendance.percentage}%`
                     : 'Incomplete'}</div>${reportCard.reportCardSections.attendance.percentage !== null
                   ? `<div class="name">${reportCard.reportCardSections.attendance.present + reportCard.reportCardSections.attendance.late}/${reportCard.reportCardSections.attendance.present + reportCard.reportCardSections.attendance.late + reportCard.reportCardSections.attendance.absent} days</div>`
                   : ''}</div>` : ''}
@@ -608,7 +626,7 @@ class PDFReportCardService {
     schoolId: string,
     explicitSignatoryId?: string | null,
     explicitSignatoryMode?: 'auto' | 'principal' | null,
-    includeUnpublishedTermComments = false,
+    includeUnpublishedTermSections = false,
   ): Promise<Map<string, Uint8Array>> {
     const assessment = await this.prisma.assessment.findFirst({
       where: { id: assessmentId, schoolId },
@@ -635,7 +653,7 @@ class PDFReportCardService {
           schoolId,
           explicitSignatoryId ?? null,
           explicitSignatoryMode ?? null,
-          includeUnpublishedTermComments,
+          includeUnpublishedTermSections,
         );
 
         // Get pupil name for filename

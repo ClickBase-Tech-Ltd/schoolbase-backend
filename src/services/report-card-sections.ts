@@ -111,13 +111,24 @@ export function canShowTermTeacherComment(
   return commentsEnabled && (sectionsPublished || includeUnpublishedComments);
 }
 
+export function canShowConfiguredTermSection(
+  sectionEnabled: boolean,
+  sectionsPublished: boolean,
+  includeUnpublishedPreview: boolean,
+): boolean {
+  return sectionEnabled && (sectionsPublished || includeUnpublishedPreview);
+}
+
 export function canShowClassPosition(
   positionEnabled: boolean,
   sectionsPublished: boolean,
   resultsPublished: boolean,
   classScopedAssessment: boolean,
+  includeUnpublishedPreview = false,
 ): boolean {
-  return positionEnabled && sectionsPublished && resultsPublished && classScopedAssessment;
+  return positionEnabled
+    && classScopedAssessment
+    && (includeUnpublishedPreview || (sectionsPublished && resultsPublished));
 }
 
 export function resolveClassTeacherReportComment(options: {
