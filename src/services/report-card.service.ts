@@ -348,10 +348,9 @@ class ReportCardService {
       where: {
         termId: assessment.termId,
         schoolId,
-        ...(!includeUnpublishedTermSections ? { publishedAt: { not: null } } : {}),
       },
     });
-    if (sectionConfigRecord || includeUnpublishedTermSections) {
+    if (sectionConfigRecord || includeUnpublishedTermSections || school.reportCardSectionDefaults !== null) {
       const sectionsPublished = Boolean(sectionConfigRecord?.publishedAt);
       const sectionConfig = readReportCardSectionsConfig(
         sectionConfigRecord?.configData ?? school.reportCardSectionDefaults,
@@ -368,9 +367,7 @@ class ReportCardService {
       );
       showClassPosition = canShowClassPosition(
         sectionConfig.classPositionEnabled,
-        sectionsPublished,
         assessment.status === 'PUBLISHED',
-        Boolean(assessment.classId),
         includeUnpublishedTermSections,
       );
       const showAffective = canShowConfiguredTermSection(

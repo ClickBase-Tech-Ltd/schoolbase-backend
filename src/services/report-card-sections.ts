@@ -121,19 +121,10 @@ export function canShowConfiguredTermSection(
 
 export function canShowClassPosition(
   positionEnabled: boolean,
-  sectionsPublished: boolean,
   resultsPublished: boolean,
-  classScopedAssessment: boolean,
   includeUnpublishedPreview = false,
 ): boolean {
-  return includeUnpublishedPreview || (
-    classScopedAssessment
-    && (
-      positionEnabled
-      && sectionsPublished
-      && resultsPublished
-    )
-  );
+  return includeUnpublishedPreview || (positionEnabled && resultsPublished);
 }
 
 export function resolveClassTeacherReportComment(options: {

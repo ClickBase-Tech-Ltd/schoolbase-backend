@@ -28,17 +28,15 @@ describe('report-card section configuration', () => {
     assert.throws(() => readReportCardSectionsConfig('{invalid'));
   });
 
-  it('keeps class position disabled for legacy configurations and gates parent visibility', () => {
+  it('keeps class position disabled for legacy configurations and gates parent visibility on setting and result publication', () => {
     const legacyConfig = { ...DEFAULT_REPORT_CARD_SECTIONS };
     delete (legacyConfig as Partial<typeof legacyConfig>).classPositionEnabled;
     assert.equal(readReportCardSectionsConfig(JSON.stringify(legacyConfig)).classPositionEnabled, false);
-    assert.equal(canShowClassPosition(true, true, true, true), true);
-    assert.equal(canShowClassPosition(true, false, false, true), false);
-    assert.equal(canShowClassPosition(true, false, false, true, true), true);
-    assert.equal(canShowClassPosition(false, false, false, true, true), true);
-    assert.equal(canShowClassPosition(false, true, true, true), false);
-    assert.equal(canShowClassPosition(true, true, true, false, true), true);
-    assert.equal(canShowClassPosition(true, true, true, false), false);
+    assert.equal(canShowClassPosition(true, true), true);
+    assert.equal(canShowClassPosition(true, false), false);
+    assert.equal(canShowClassPosition(true, false, true), true);
+    assert.equal(canShowClassPosition(false, true), false);
+    assert.equal(canShowClassPosition(false, false, true), true);
   });
 
   it('shows enabled term sections in staff preview while keeping them hidden from parents before publication', () => {
