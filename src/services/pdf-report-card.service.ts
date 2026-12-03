@@ -469,39 +469,37 @@ class PDFReportCardService {
             .history-section table { break-inside: auto; page-break-inside: auto; }
             .history-section thead { display: table-header-group; }
             .performance-remark { text-align: center; }
-            .grading-scale { margin-top: 5px; }
+            .grading-scale { margin-top: 3px; }
             .grading-scale table { width: auto; min-width: 55%; }
+            .grading-scale th { padding: 2px 4px; }
+            .grading-scale td { padding: 1px 4px; }
             .footer-signatures {
               display: grid;
               grid-template-columns: repeat(3, 1fr);
-              gap: 6px;
-              margin-top: 6px;
-              font-size: 10px;
-              break-inside: avoid;
-              page-break-inside: avoid;
+              gap: 4px;
+              margin-top: 4px;
+              font-size: 9px;
             }
-            .sig { border-top: 1px solid #4b5563; padding-top: 6px; }
-            .sig-line { height: 34px; display:flex; align-items:center; justify-content:center; margin-bottom: 4px; }
-            .sig-line img { max-width: 100%; max-height: 34px; object-fit: contain; }
+            .sig { border-top: 1px solid #4b5563; padding-top: 3px; }
+            .sig-line { height: 24px; display:flex; align-items:center; justify-content:center; margin-bottom: 2px; }
+            .sig-line img { max-width: 100%; max-height: 24px; object-fit: contain; }
             .stamp {
               border: 1px dashed #9ca3af;
               border-radius: 6px;
               display:flex;
               align-items:center;
               justify-content:center;
-              min-height: 60px;
-              padding: 6px;
+              min-height: 40px;
+              padding: 3px;
             }
-            .stamp img { max-width: 100%; max-height: 48px; object-fit: contain; }
+            .stamp img { max-width: 100%; max-height: 32px; object-fit: contain; }
             .footer-note {
-              margin-top: 8px;
-              padding-top: 6px;
+              margin-top: 4px;
+              padding-top: 3px;
               border-top: 1px solid #d1d5db;
               text-align: center;
-              font-size: 10px;
+              font-size: 9px;
               color: #6b7280;
-              break-inside: avoid;
-              page-break-inside: avoid;
             }
           </style>
         </head>
