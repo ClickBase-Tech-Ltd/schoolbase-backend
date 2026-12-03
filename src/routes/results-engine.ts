@@ -276,7 +276,9 @@ router.post('/validate/:assessmentId', async (req: Request, res: Response) => {
     res.json({
       ...validation,
       message: validation.isValid
-        ? 'Validation passed. Results are ready to lock.'
+        ? validation.warnings.length > 0
+          ? 'Validation passed with review notes. Check the coverage items before proceeding.'
+          : 'Validation passed. Results are ready to lock.'
         : 'This assessment is not ready yet. Please ask teachers to complete the following steps before results can proceed.',
       workflowState,
     });

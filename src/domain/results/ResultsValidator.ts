@@ -130,24 +130,22 @@ export class ResultsValidator {
         .filter((pupilId) => expectedPupilIds.has(pupilId))
     );
 
-    // VALIDATION 3: Student coverage for active pupils in the assessment's class or phase.
+    // Coverage is a staff review item because not every pupil participates in every assessment.
     if (expectedPupils.length > actualPupilIds.size) {
       const missingCount = expectedPupils.length - actualPupilIds.size;
-      const error: ValidationError = {
+      warnings.push({
         field: 'studentCoverage',
-        message: `Teachers still need to record results for ${missingCount} student${missingCount === 1 ? '' : 's'}.`,
-        severity: 'error',
+        message: `No results are recorded for ${missingCount} active student${missingCount === 1 ? '' : 's'}. Confirm this is expected.`,
+        severity: 'warning',
         details: {
           expected: expectedPupils.length,
           recorded: actualPupilIds.size,
           missing: missingCount,
         },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
-    // VALIDATION 4: Subject coverage per active pupil.
+    // Subject coverage is advisory because pupils may take different class subjects.
     const missingSubjects: Array<{ pupilName: string; subjectName: string }> = [];
     for (const classRecord of assessmentClasses) {
       const expectedSubjects = classRecord.subjectClasses.map((subjectClass) => subjectClass.subject);
@@ -186,17 +184,15 @@ export class ResultsValidator {
     }
 
     if (missingSubjects.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'subjectCoverage',
-        message: `Teachers still need to complete ${missingSubjects.length} student-subject ${missingSubjects.length === 1 ? 'entry' : 'entries'}.`,
-        severity: 'error',
+        message: `${missingSubjects.length} pupil-subject ${missingSubjects.length === 1 ? 'combination is' : 'combinations are'} not recorded. Confirm these are not subjects the pupils do not take.`,
+        severity: 'warning',
         details: {
           count: missingSubjects.length,
           samples: missingSubjects.slice(0, 5),
         },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     const activeRosterResults = assessment.results.filter((result) =>

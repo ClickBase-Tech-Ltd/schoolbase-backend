@@ -67,17 +67,19 @@ function makeValidator(results: ReturnType<typeof makeResult>[], subjectNames: s
 }
 
 describe('ResultsValidator active roster coverage', () => {
-  it('does not let an inactive pupil result cover a missing active pupil', async () => {
+  it('reports missing active pupil coverage as a non-blocking review warning', async () => {
     const validator = makeValidator([
       makeResult(activePupils[0], 0),
       makeResult(inactivePupil, 70),
     ]);
 
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
-    const coverageBlocker = validation.blockers.find((blocker) => blocker.field === 'studentCoverage');
+    const coverageWarning = validation.warnings.find((warning) => warning.field === 'studentCoverage');
 
-    assert.ok(coverageBlocker);
-    assert.deepEqual(coverageBlocker.details, { expected: 2, recorded: 1, missing: 1 });
+    assert.equal(validation.isValid, true);
+    assert.ok(coverageWarning);
+    assert.deepEqual(coverageWarning.details, { expected: 2, recorded: 1, missing: 1 });
+    assert.equal(validation.blockers.some((blocker) => blocker.field === 'studentCoverage'), false);
   });
 
   it('retains but does not require incomplete saved rows for inactive pupils', async () => {
@@ -105,16 +107,36 @@ describe('ResultsValidator active roster coverage', () => {
     assert.deepEqual(validation.blockers, []);
   });
 
-  it('does not use a legacy subject name when multiple class subjects share it', async () => {
+  it('reports missing subject combinations as non-blocking review warnings', async () => {
     const validator = makeValidator([
       makeResult(activePupils[0], 75, { name: 'Science' }),
       makeResult(activePupils[1], 80, { name: 'Science' }),
     ], ['Science', ' Science ']);
 
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
-    const subjectCoverageBlocker = validation.blockers.find((blocker) => blocker.field === 'subjectCoverage');
+    const subjectCoverageWarning = validation.warnings.find((warning) => warning.field === 'subjectCoverage');
 
-    assert.ok(subjectCoverageBlocker);
-    assert.equal(subjectCoverageBlocker.details?.count, 4);
+    assert.equal(validation.isValid, true);
+    assert.ok(subjectCoverageWarning);
+    assert.equal(subjectCoverageWarning.details?.count, 4);
+    assert.equal(validation.blockers.some((blocker) => blocker.field === 'subjectCoverage'), false);
+  });
+
+  it('continues to block assessments with invalid scores', async () => {
+    const validator = makeValidator([makeResult(activePupils[0], 101)]);
+
+    const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
+
+    assert.equal(validation.isValid, false);
+    assert.ok(validation.blockers.some((blocker) => blocker.field === 'scoreRange'));
+  });
+
+  it('continues to block assessments with no recorded results', async () => {
+    const validator = makeValidator([]);
+
+    const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
+
+    assert.equal(validation.isValid, false);
+    assert.ok(validation.blockers.some((blocker) => blocker.field === 'results'));
   });
 });

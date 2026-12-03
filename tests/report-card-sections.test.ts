@@ -35,7 +35,8 @@ describe('report-card section configuration', () => {
     assert.equal(canShowClassPosition(true, true, true, true), true);
     assert.equal(canShowClassPosition(true, false, false, true), false);
     assert.equal(canShowClassPosition(true, false, false, true, true), true);
-    assert.equal(canShowClassPosition(false, true, true, true, true), false);
+    assert.equal(canShowClassPosition(false, false, false, true, true), true);
+    assert.equal(canShowClassPosition(false, true, true, true), false);
     assert.equal(canShowClassPosition(true, true, true, false, true), false);
   });
 
