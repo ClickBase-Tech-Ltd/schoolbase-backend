@@ -27,6 +27,11 @@ interface ReportCardData {
   };
   class: { name: string; phase: string };
   term: { name: string; session: string; sortOrder: number | null };
+  gradingScale: Array<{
+    grade: string;
+    minScore: number;
+    maxScore: number;
+  }>;
   subjects: Array<{
     subjectId: string;
     subjectName: string;
@@ -193,6 +198,33 @@ class PDFReportCardService {
 
     const subjects = reportCard.subjects as ReportCardSubject[];
     const totalLabel = 'Total';
+    const gradingScale = reportCard.gradingScale.length > 0
+      ? reportCard.gradingScale
+      : [
+          { grade: 'A', minScore: 70, maxScore: 100 },
+          { grade: 'B', minScore: 60, maxScore: 69 },
+          { grade: 'C', minScore: 50, maxScore: 59 },
+          { grade: 'D', minScore: 45, maxScore: 49 },
+          { grade: 'E', minScore: 40, maxScore: 44 },
+          { grade: 'F', minScore: 0, maxScore: 39 },
+        ];
+    const getPerformanceRemark = (grade: string, score: number) => {
+      switch (grade.toUpperCase()) {
+        case 'A': return 'Excellent';
+        case 'B': return 'Very Good';
+        case 'C': return 'Good';
+        case 'D': return 'Fair';
+        case 'E': return 'Pass';
+        case 'F': return 'Needs Improvement';
+        default:
+          if (score >= 70) return 'Excellent';
+          if (score >= 60) return 'Very Good';
+          if (score >= 50) return 'Good';
+          if (score >= 45) return 'Fair';
+          if (score >= 40) return 'Pass';
+          return 'Needs Improvement';
+      }
+    };
     const formatRatings = (ratings?: Record<string, string>) => ratings
       ? Object.entries(ratings).length
         ? Object.entries(ratings)
@@ -225,6 +257,7 @@ class PDFReportCardService {
           <td class="num total">${subject.totalScore.toFixed(1)}</td>
           <td class="grade"><span>${this.escapeHtml(subject.grade)}</span></td>
           <td class="num">${subject.subjectPosition ?? '-'}</td>
+          <td class="performance-remark">${this.escapeHtml(getPerformanceRemark(subject.grade, subject.totalScore))}</td>
           ${hasSubjectTeacherRemarks
             ? `<td>${this.escapeHtml(subject.teacherRemark?.trim() || subject.comment?.trim() || '—')}</td>`
             : ''}
@@ -239,10 +272,9 @@ class PDFReportCardService {
     const showThirdTermHistory = reportCard.term.sortOrder === 3 && reportCard.thirdTermHistory?.entries?.length;
     const thirdTermHistoryHtml = showThirdTermHistory
       ? `
-        <div class="remarks" style="margin-top: 10px;">
-          <div class="remark-box">
-            <div class="remark-title">THIRD TERM CUMULATIVE HISTORY</div>
-            <div style="margin-top: 6px; overflow-x: auto;">
+        <section class="history-section">
+            <p class="section-title">THIRD TERM CUMULATIVE HISTORY</p>
+            <div>
               <table style="font-size: 9px; width: 100%; border-collapse: collapse;">
                 <thead>
                   <tr>
@@ -264,8 +296,7 @@ class PDFReportCardService {
                 </tbody>
               </table>
             </div>
-          </div>
-        </div>
+        </section>
       `
       : '';
 
@@ -345,6 +376,8 @@ class PDFReportCardService {
               display: flex;
               gap: 12px;
               margin-bottom: 10px;
+              break-inside: avoid;
+              page-break-inside: avoid;
             }
             .photo {
               flex: 0 0 auto;
@@ -424,16 +457,23 @@ class PDFReportCardService {
             }
             .summary-box .name { color: #6b7280; font-weight: 700; }
             .summary-box .value { font-size: 14px; font-weight: 700; color: #111827; margin-top: 2px; }
-            .remarks { margin-top: 6px; display: grid; gap: 6px; }
+            .remarks { margin-top: 6px; }
             .remark-box {
               border: 1px solid #9ca3af;
               border-radius: 4px;
               padding: 5px;
               font-size: 10px;
+              margin-bottom: 6px;
               break-inside: avoid;
               page-break-inside: avoid;
             }
             .remark-box .remark-title { font-weight: 700; margin-bottom: 4px; }
+            .history-section { margin-top: 8px; }
+            .history-section table { break-inside: auto; page-break-inside: auto; }
+            .history-section thead { display: table-header-group; }
+            .performance-remark { text-align: center; }
+            .grading-scale { margin-top: 8px; }
+            .grading-scale table { width: auto; min-width: 55%; }
             .footer-signatures {
               display: grid;
               grid-template-columns: repeat(3, 1fr);
@@ -512,6 +552,7 @@ class PDFReportCardService {
                       <th>${totalLabel}</th>
                       <th>Grade</th>
                       <th>Position</th>
+                      <th>Remarks</th>
                       ${hasSubjectTeacherRemarks ? '<th>Subject Teacher’s Remark</th>' : ''}
                     </tr>
                   </thead>
@@ -541,6 +582,24 @@ class PDFReportCardService {
                 ${reportCard.principalRemark ? `<div class="remark-box"><div class="remark-title">PRINCIPAL'S REMARK:</div><div>${this.escapeHtml(reportCard.principalRemark)}</div></div>` : ''}
                 ${thirdTermHistoryHtml}
               </div>
+
+              <section class="grading-scale">
+                <p class="section-title">GRADING SCALE</p>
+                <table>
+                  <thead>
+                    <tr><th>Score Range</th><th>Grade</th><th>Performance</th></tr>
+                  </thead>
+                  <tbody>
+                    ${gradingScale.map((scale) => `
+                      <tr>
+                        <td>${scale.minScore}–${scale.maxScore}</td>
+                        <td class="num total">${this.escapeHtml(scale.grade)}</td>
+                        <td>${this.escapeHtml(getPerformanceRemark(scale.grade, scale.maxScore))}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </section>
 
               <div class="footer-signatures">
                 <div class="sig">
