@@ -275,7 +275,7 @@ class PDFReportCardService {
         <head>
           <meta charset="utf-8" />
           <style>
-            @page { size: A4; margin: 0; }
+            @page { size: A4; margin: 6mm; }
             * { box-sizing: border-box; }
             body {
               margin: 0;
@@ -287,37 +287,35 @@ class PDFReportCardService {
               print-color-adjust: exact;
             }
             .page {
-              width: 210mm;
-              min-height: 297mm;
-              padding: 10mm;
-              margin: 0 auto;
+              width: 100%;
+              margin: 0;
             }
             .card {
-              border: 2px solid #111827;
-              padding: 10mm;
+              border: 1px solid #111827;
+              padding: 4mm;
             }
             .header {
               text-align: center;
-              padding-bottom: 10px;
-              border-bottom: 2px solid #111827;
-              margin-bottom: 14px;
+              padding-bottom: 8px;
+              border-bottom: 1px solid #111827;
+              margin-bottom: 10px;
             }
             .preview-banner {
-              margin: 0 0 14px;
-              padding: 7px 10px;
+              margin: 0 0 6px;
+              padding: 3px 6px;
               border: 1px solid #d97706;
               background: #fffbeb;
               color: #92400e;
               text-align: center;
-              font-size: 10px;
+              font-size: 8px;
               font-weight: 700;
-              letter-spacing: 0.08em;
+              letter-spacing: 0.06em;
             }
             .logo {
-              width: 80px;
-              height: 80px;
+              width: 56px;
+              height: 56px;
               object-fit: contain;
-              margin: 0 auto 8px;
+              margin: 0 auto 5px;
             }
             .title {
               margin: 0;
@@ -337,22 +335,22 @@ class PDFReportCardService {
             .meta-grid {
               display: grid;
               grid-template-columns: repeat(4, 1fr);
-              gap: 8px;
-              margin-top: 12px;
+              gap: 6px;
+              margin-top: 8px;
               font-size: 10px;
               color: #374151;
             }
             .meta-grid strong { display: block; color: #6b7280; font-size: 9px; }
             .student {
               display: flex;
-              gap: 16px;
-              margin-bottom: 14px;
+              gap: 12px;
+              margin-bottom: 10px;
             }
             .photo {
               flex: 0 0 auto;
-              width: 80px;
-              height: 96px;
-              border: 2px solid #9ca3af;
+              width: 64px;
+              height: 78px;
+              border: 1px solid #9ca3af;
               border-radius: 6px;
               overflow: hidden;
               display: flex;
@@ -365,7 +363,7 @@ class PDFReportCardService {
               flex: 1;
               display: grid;
               grid-template-columns: repeat(2, minmax(0, 1fr));
-              gap: 10px 24px;
+              gap: 6px 18px;
               font-size: 10px;
               padding-top: 2px;
             }
@@ -374,23 +372,27 @@ class PDFReportCardService {
             .section-title {
               font-size: 11px;
               font-weight: 700;
-              margin: 0 0 6px;
+              margin: 0 0 4px;
+              break-after: avoid;
+              page-break-after: avoid;
             }
             table {
               width: 100%;
               border-collapse: collapse;
               font-size: 10px;
             }
+            thead { display: table-header-group; }
+            tr { break-inside: avoid; page-break-inside: avoid; }
             thead th {
               background: #1f2937;
               color: #fff;
-              padding: 5px 6px;
+              padding: 4px 5px;
               border: 1px solid #6b7280;
               text-align: center;
             }
             tbody td {
               border: 1px solid #6b7280;
-              padding: 4px 6px;
+              padding: 3px 5px;
               background: #fff;
             }
             tbody tr:nth-child(even) td { background: #f9fafb; }
@@ -408,48 +410,61 @@ class PDFReportCardService {
             .summary-grid {
               display: grid;
               grid-template-columns: repeat(${reportCard.reportCardSections?.attendance ? 5 : 4}, 1fr);
-              gap: 8px;
-              margin: 14px 0;
+              gap: 6px;
+              margin: 10px 0;
               font-size: 10px;
             }
             .summary-box {
-              border: 2px solid #9ca3af;
+              border: 1px solid #9ca3af;
               border-radius: 6px;
-              padding: 8px;
+              padding: 6px;
               text-align: center;
+              break-inside: avoid;
+              page-break-inside: avoid;
             }
             .summary-box .name { color: #6b7280; font-weight: 700; }
-            .summary-box .value { font-size: 16px; font-weight: 700; color: #111827; margin-top: 2px; }
-            .remarks { margin-top: 8px; display: grid; gap: 8px; }
-            .remark-box { border: 1px solid #9ca3af; border-radius: 4px; padding: 6px; font-size: 10px; }
+            .summary-box .value { font-size: 14px; font-weight: 700; color: #111827; margin-top: 2px; }
+            .remarks { margin-top: 6px; display: grid; gap: 6px; }
+            .remark-box {
+              border: 1px solid #9ca3af;
+              border-radius: 4px;
+              padding: 5px;
+              font-size: 10px;
+              break-inside: avoid;
+              page-break-inside: avoid;
+            }
             .remark-box .remark-title { font-weight: 700; margin-bottom: 4px; }
             .footer-signatures {
               display: grid;
               grid-template-columns: repeat(3, 1fr);
-              gap: 10px;
-              margin-top: 16px;
+              gap: 8px;
+              margin-top: 10px;
               font-size: 10px;
+              break-inside: avoid;
+              page-break-inside: avoid;
             }
-            .sig { border-top: 1px solid #4b5563; padding-top: 8px; }
-            .sig-line { height: 48px; display:flex; align-items:center; justify-content:center; margin-bottom: 4px; }
-            .sig-line img { max-width: 100%; max-height: 48px; object-fit: contain; }
+            .sig { border-top: 1px solid #4b5563; padding-top: 6px; }
+            .sig-line { height: 34px; display:flex; align-items:center; justify-content:center; margin-bottom: 4px; }
+            .sig-line img { max-width: 100%; max-height: 34px; object-fit: contain; }
             .stamp {
-              border: 2px dashed #9ca3af;
+              border: 1px dashed #9ca3af;
               border-radius: 6px;
               display:flex;
               align-items:center;
               justify-content:center;
-              min-height: 78px;
-              padding: 8px;
+              min-height: 60px;
+              padding: 6px;
             }
-            .stamp img { max-width: 100%; max-height: 62px; object-fit: contain; }
+            .stamp img { max-width: 100%; max-height: 48px; object-fit: contain; }
             .footer-note {
-              margin-top: 12px;
-              padding-top: 8px;
+              margin-top: 8px;
+              padding-top: 6px;
               border-top: 1px solid #d1d5db;
               text-align: center;
               font-size: 10px;
               color: #6b7280;
+              break-inside: avoid;
+              page-break-inside: avoid;
             }
           </style>
         </head>
