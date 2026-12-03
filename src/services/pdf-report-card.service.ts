@@ -234,13 +234,9 @@ class PDFReportCardService {
       : '';
     const sections = reportCard.reportCardSections;
     const optionalSectionsHtml = sections ? `
+      ${sections.affective || sections.psychomotor ? '<p class="section-title">PERSONAL DEVELOPMENT</p>' : ''}
       ${sections.affective ? `<div class="remark-box"><div class="remark-title">AFFECTIVE DEVELOPMENT</div>${formatRatings(sections.affective)}</div>` : ''}
       ${sections.psychomotor ? `<div class="remark-box"><div class="remark-title">PSYCHOMOTOR SKILLS</div>${formatRatings(sections.psychomotor)}</div>` : ''}
-      ${sections.attendance ? `<div class="remark-box"><div class="remark-title">ATTENDANCE</div><div>${sections.attendance.classRecordedDays === 0
-        ? 'No attendance has been recorded for this class during the term'
-        : sections.attendance.percentage !== null
-          ? `${sections.attendance.percentage}% (${sections.attendance.present + sections.attendance.late} of ${sections.attendance.present + sections.attendance.late + sections.attendance.absent} recorded school days)`
-          : `${sections.attendance.recordedDays} pupil attendance records across ${sections.attendance.classRecordedDays} class attendance days`}</div>${sections.attendance.unavailableReason ? `<div>${this.escapeHtml(sections.attendance.unavailableReason)}</div>` : ''}</div>` : ''}
     ` : '';
     const previewBannerHtml = reportCard.previewMode
       ? '<div class="preview-banner">STAFF PREVIEW — NOT PUBLISHED</div>'
@@ -457,6 +453,7 @@ class PDFReportCardService {
             }
             .summary-box .name { color: #6b7280; font-weight: 700; }
             .summary-box .value { font-size: 14px; font-weight: 700; color: #111827; margin-top: 2px; }
+            .summary-box .detail { margin-top: 2px; font-size: 8px; color: #92400e; }
             .remarks { margin-top: 6px; }
             .remark-box {
               border: 1px solid #9ca3af;
@@ -573,7 +570,9 @@ class PDFReportCardService {
                     ? `${reportCard.reportCardSections.attendance.percentage}%`
                     : 'Incomplete'}</div>${reportCard.reportCardSections.attendance.percentage !== null
                   ? `<div class="name">${reportCard.reportCardSections.attendance.present + reportCard.reportCardSections.attendance.late}/${reportCard.reportCardSections.attendance.present + reportCard.reportCardSections.attendance.late + reportCard.reportCardSections.attendance.absent} days</div>`
-                  : ''}</div>` : ''}
+                  : ''}${reportCard.reportCardSections.attendance.unavailableReason
+                    ? `<div class="detail">${this.escapeHtml(reportCard.reportCardSections.attendance.unavailableReason)}</div>`
+                    : ''}</div>` : ''}
               </div>
 
               <div class="remarks">
