@@ -395,6 +395,9 @@ export class ResultsDomainService {
       });
       if (!assessment) throw new Error('Assessment not found');
       if (assessment.status === 'PUBLISHED') throw new Error('Assessment is already published');
+      if (assessment.status !== 'APPROVED') {
+        throw new Error('Only approved assessments can be published');
+      }
 
       const validation = await new ResultsValidator(tx).validateAssessmentResults(assessmentId, schoolId);
       if (!validation.isValid) {

@@ -302,7 +302,7 @@ class PDFReportCardService {
         <head>
           <meta charset="utf-8" />
           <style>
-            @page { size: A4; margin: 6mm; }
+            @page { size: A4; margin: 3mm; }
             * { box-sizing: border-box; }
             body {
               margin: 0;
@@ -319,13 +319,13 @@ class PDFReportCardService {
             }
             .card {
               border: 1px solid #111827;
-              padding: 4mm;
+              padding: 1mm 3mm 2mm;
             }
             .header {
               text-align: center;
-              padding-bottom: 8px;
+              padding-bottom: 4px;
               border-bottom: 1px solid #111827;
-              margin-bottom: 10px;
+              margin-bottom: 5px;
             }
             .preview-banner {
               margin: 0 0 6px;
@@ -339,10 +339,10 @@ class PDFReportCardService {
               letter-spacing: 0.06em;
             }
             .logo {
-              width: 56px;
-              height: 56px;
+              width: 48px;
+              height: 48px;
               object-fit: contain;
-              margin: 0 auto 5px;
+              margin: 0 auto 2px;
             }
             .title {
               margin: 0;
@@ -362,16 +362,16 @@ class PDFReportCardService {
             .meta-grid {
               display: grid;
               grid-template-columns: repeat(4, 1fr);
-              gap: 6px;
-              margin-top: 8px;
+              gap: 4px;
+              margin-top: 5px;
               font-size: 10px;
               color: #374151;
             }
             .meta-grid strong { display: block; color: #6b7280; font-size: 9px; }
             .student {
               display: flex;
-              gap: 12px;
-              margin-bottom: 10px;
+              gap: 10px;
+              margin-bottom: 6px;
               break-inside: avoid;
               page-break-inside: avoid;
             }
@@ -401,27 +401,27 @@ class PDFReportCardService {
             .section-title {
               font-size: 11px;
               font-weight: 700;
-              margin: 0 0 4px;
+              margin: 0 0 2px;
               break-after: avoid;
               page-break-after: avoid;
             }
             table {
               width: 100%;
               border-collapse: collapse;
-              font-size: 10px;
+              font-size: 9px;
             }
             thead { display: table-header-group; }
             tr { break-inside: avoid; page-break-inside: avoid; }
             thead th {
               background: #1f2937;
               color: #fff;
-              padding: 4px 5px;
+              padding: 3px 4px;
               border: 1px solid #6b7280;
               text-align: center;
             }
             tbody td {
               border: 1px solid #6b7280;
-              padding: 3px 5px;
+              padding: 2px 4px;
               background: #fff;
             }
             tbody tr:nth-child(even) td { background: #f9fafb; }
@@ -439,14 +439,14 @@ class PDFReportCardService {
             .summary-grid {
               display: grid;
               grid-template-columns: repeat(${reportCard.reportCardSections?.attendance ? 5 : 4}, 1fr);
-              gap: 6px;
-              margin: 10px 0;
+              gap: 4px;
+              margin: 6px 0;
               font-size: 10px;
             }
             .summary-box {
               border: 1px solid #9ca3af;
               border-radius: 6px;
-              padding: 6px;
+              padding: 4px;
               text-align: center;
               break-inside: avoid;
               page-break-inside: avoid;
@@ -454,28 +454,28 @@ class PDFReportCardService {
             .summary-box .name { color: #6b7280; font-weight: 700; }
             .summary-box .value { font-size: 14px; font-weight: 700; color: #111827; margin-top: 2px; }
             .summary-box .detail { margin-top: 2px; font-size: 8px; color: #92400e; }
-            .remarks { margin-top: 6px; }
+            .remarks { margin-top: 4px; }
             .remark-box {
               border: 1px solid #9ca3af;
               border-radius: 4px;
-              padding: 5px;
+              padding: 4px;
               font-size: 10px;
-              margin-bottom: 6px;
+              margin-bottom: 4px;
               break-inside: avoid;
               page-break-inside: avoid;
             }
             .remark-box .remark-title { font-weight: 700; margin-bottom: 4px; }
-            .history-section { margin-top: 8px; }
+            .history-section { margin-top: 5px; }
             .history-section table { break-inside: auto; page-break-inside: auto; }
             .history-section thead { display: table-header-group; }
             .performance-remark { text-align: center; }
-            .grading-scale { margin-top: 8px; }
+            .grading-scale { margin-top: 5px; }
             .grading-scale table { width: auto; min-width: 55%; }
             .footer-signatures {
               display: grid;
               grid-template-columns: repeat(3, 1fr);
-              gap: 8px;
-              margin-top: 10px;
+              gap: 6px;
+              margin-top: 6px;
               font-size: 10px;
               break-inside: avoid;
               page-break-inside: avoid;

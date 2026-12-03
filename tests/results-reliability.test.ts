@@ -127,6 +127,7 @@ describe('results reliability helpers', () => {
     const assessment = {
       id: 'assessment-1',
       schoolId: 'school-1',
+      status: 'APPROVED',
       phase: 'PRIMARY',
       classId: null,
       class: null,
@@ -190,5 +191,24 @@ describe('results reliability helpers', () => {
 
     await assert.rejects(service.publishResults('assessment-1', 'admin-1', 'school-1'), auditFailure);
     assert.deepEqual(writes, ['assessment.status', 'result.publishedAt', 'resultAudit']);
+  });
+
+  it('does not publish an assessment before approval', async () => {
+    const tx = {
+      assessment: {
+        findFirst: async () => ({ id: 'assessment-1', status: 'DRAFT' }),
+      },
+    };
+    const prisma = {
+      result: { findMany: async () => [] },
+      $transaction: async (operation: (transaction: typeof tx) => Promise<void>) =>
+        operation(tx),
+    };
+    const service = new ResultsDomainService(prisma as unknown as PrismaClient);
+
+    await assert.rejects(
+      service.publishResults('assessment-1', 'admin-1', 'school-1'),
+      /Only approved assessments can be published/,
+    );
   });
 });

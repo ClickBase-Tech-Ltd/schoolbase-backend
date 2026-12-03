@@ -652,7 +652,7 @@ class ReportCardService {
       principalRemark,
       reportCardSections,
       previewMode: includeUnpublishedTermSections
-        && (assessment.status !== 'PUBLISHED' || !sectionConfigRecord?.publishedAt),
+        && assessment.status !== 'PUBLISHED',
       publishedAt,
       statistics: {
         highestScore: validScores.length > 0 ? Math.max(...validScores) : 0,

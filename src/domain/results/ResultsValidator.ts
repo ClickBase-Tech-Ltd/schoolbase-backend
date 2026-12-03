@@ -150,22 +150,35 @@ export class ResultsValidator {
     // VALIDATION 4: Subject coverage per active pupil.
     const missingSubjects: Array<{ pupilName: string; subjectName: string }> = [];
     for (const classRecord of assessmentClasses) {
-      const expectedSubjects = new Set(classRecord.subjectClasses.map((sc) => sc.subject.id));
+      const expectedSubjects = classRecord.subjectClasses.map((subjectClass) => subjectClass.subject);
+      const subjectNameCounts = new Map<string, number>();
+      for (const subject of expectedSubjects) {
+        const normalizedName = subject.name.trim().replace(/\s+/g, ' ').toLowerCase();
+        subjectNameCounts.set(normalizedName, (subjectNameCounts.get(normalizedName) ?? 0) + 1);
+      }
+
       for (const pupil of classRecord.pupils.filter(isStudentCurrentlyEnrolled)) {
-        const pupilSubjects = new Set(
-          assessment.results
-            .filter((result) => result.pupilId === pupil.id)
-            .map((result) => result.subjectId)
+        const pupilResults = assessment.results.filter((result) => result.pupilId === pupil.id);
+        const pupilSubjectIds = new Set(
+          pupilResults.map((result) => result.subjectId).filter((subjectId): subjectId is string => Boolean(subjectId))
+        );
+        const legacySubjectNames = new Set(
+          pupilResults
+            .flatMap((result) =>
+              !result.subjectId && result.subject
+                ? [result.subject.trim().replace(/\s+/g, ' ').toLowerCase()]
+                : []
+            )
         );
 
-        for (const subjectId of expectedSubjects) {
-          if (!pupilSubjects.has(subjectId)) {
-            const subject = classRecord.subjectClasses.find(
-              (subjectClass) => subjectClass.subject.id === subjectId
-            )?.subject;
+        for (const subject of expectedSubjects) {
+          const normalizedName = subject.name.trim().replace(/\s+/g, ' ').toLowerCase();
+          const hasLegacyNameMatch =
+            subjectNameCounts.get(normalizedName) === 1 && legacySubjectNames.has(normalizedName);
+          if (!pupilSubjectIds.has(subject.id) && !hasLegacyNameMatch) {
             missingSubjects.push({
               pupilName: `${pupil.firstName} ${pupil.lastName}`,
-              subjectName: subject?.name || 'Unknown',
+              subjectName: subject.name || 'Unknown',
             });
           }
         }
@@ -175,7 +188,7 @@ export class ResultsValidator {
     if (missingSubjects.length > 0) {
       const error: ValidationError = {
         field: 'subjectCoverage',
-        message: `Teachers still need to complete ${missingSubjects.length} student-subject entry${missingSubjects.length === 1 ? '' : 'ies'}.`,
+        message: `Teachers still need to complete ${missingSubjects.length} student-subject ${missingSubjects.length === 1 ? 'entry' : 'entries'}.`,
         severity: 'error',
         details: {
           count: missingSubjects.length,

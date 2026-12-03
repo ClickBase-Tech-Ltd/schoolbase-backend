@@ -12,6 +12,7 @@ import { CommunicationService, RulesEngine, TemplateEngine, RecipientResolver, D
 import baileysSessionManager from '../communications/whatsapp-baileys.js';
 import { CommunicationRulesRegistry, DEFAULT_COMMUNICATION_RULES } from '../communications/rules.js';
 import { ResultsDomainService } from '../domain/results/ResultsDomainService.js';
+import { ResultsValidator } from '../domain/results/ResultsValidator.js';
 import requireActiveSubscription from '../middleware/subscriptionGuard.js';
 import { checkSubscription, requireSubscription } from '../middleware/subscriptionGuard.js';
 import { getNextAdmissionNo, normalizeAdmissionNo, reserveNextAdmissionNo, validateUniqueAdmissionNo } from '../services/student-admission.js';
@@ -9656,42 +9657,103 @@ router.post('/assessments/:id/approve', async (req: Request, res: Response) => {
       return res.status(401).json({ error: 'School ID required' });
     }
 
-    const assessment = await prisma.assessment.findFirst({
-      where: { id, schoolId },
+    const outcome = await prisma.$transaction(async (transaction) => {
+      const assessment = await transaction.assessment.findFirst({
+        where: { id, schoolId },
+      });
+
+      if (!assessment) return { status: 404 as const, error: 'Assessment not found' };
+      if (assessment.status !== 'DRAFT') {
+        return { status: 400 as const, error: 'Only draft assessments can be approved' };
+      }
+
+      const validation = await new ResultsValidator(transaction).validateAssessmentResults(id, schoolId);
+      if (!validation.isValid) {
+        return {
+          status: 400 as const,
+          error: validation.blockers[0]?.message || 'Assessment must be validated before approval',
+          details: validation.blockers,
+        };
+      }
+
+      const updatedCount = await transaction.assessment.updateMany({
+        where: { id, schoolId, status: 'DRAFT' },
+        data: { status: 'APPROVED' },
+      });
+      if (updatedCount.count !== 1) {
+        return { status: 409 as const, error: 'Assessment changed during approval; reload and try again' };
+      }
+
+      const updated = await transaction.assessment.findFirst({
+        where: { id, schoolId },
+        include: { _count: { select: { results: true } } },
+      });
+      return { status: 200 as const, assessment: updated };
     });
 
-    if (!assessment) {
-      return res.status(404).json({ error: 'Assessment not found' });
-    }
-
-    if (assessment.status !== 'DRAFT') {
-      return res.status(400).json({ error: 'Only draft assessments can be approved' });
-    }
-
-    const readiness = await resultsDomain.isReadyForPublish(id, schoolId);
-    if (!readiness.ready) {
-      return res.status(400).json({
+    if ('error' in outcome) {
+      return res.status(outcome.status).json({
         success: false,
-        error: readiness.reason || 'Assessment must be validated before approval',
-        details: { reason: readiness.reason },
+        error: outcome.error,
+        ...('details' in outcome ? { details: outcome.details } : {}),
       });
     }
-
-    const updated = await prisma.assessment.update({
-      where: { id },
-      data: { status: 'APPROVED' },
-      include: { _count: { select: { results: true } } },
-    });
 
     res.json({
       success: true,
       message: 'Assessment approved and ready to publish',
-      status: 'APPROVED',
-      assessment: updated,
+      status: outcome.assessment?.status,
+      assessment: outcome.assessment,
     });
   } catch (error) {
     console.error('Error approving assessment:', error);
     res.status(500).json({ error: 'Failed to approve assessment' });
+  }
+});
+
+// PATCH /api/admin/assessments/:id - Rename an assessment while it is a draft
+router.patch('/assessments/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const schoolId = await resolveSchoolId(req);
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+
+    if (!schoolId) {
+      return res.status(401).json({ error: 'School ID required' });
+    }
+    if (!name || name.length > 120) {
+      return res.status(400).json({ error: 'Assessment name must be between 1 and 120 characters.' });
+    }
+
+    const outcome = await prisma.$transaction(async (transaction) => {
+      const updated = await transaction.assessment.updateMany({
+        where: { id, schoolId, status: 'DRAFT' },
+        data: { name },
+      });
+      if (updated.count === 1) {
+        const assessment = await transaction.assessment.findFirst({ where: { id, schoolId } });
+        return assessment
+          ? { kind: 'updated' as const, assessment }
+          : { kind: 'not-found' as const };
+      }
+
+      const assessment = await transaction.assessment.findFirst({
+        where: { id, schoolId },
+        select: { id: true },
+      });
+      return assessment ? { kind: 'not-draft' as const } : { kind: 'not-found' as const };
+    });
+
+    if (outcome.kind === 'not-found') {
+      return res.status(404).json({ error: 'Assessment not found' });
+    }
+    if (outcome.kind === 'not-draft') {
+      return res.status(409).json({ error: 'Only draft assessments can be renamed.' });
+    }
+    return res.json(outcome.assessment);
+  } catch (error) {
+    console.error('Error renaming assessment:', error);
+    return res.status(500).json({ error: 'Failed to rename assessment' });
   }
 });
 
@@ -9742,7 +9804,15 @@ router.post('/assessments/:id/publish', requireSubscription, async (req: Request
   } catch (error) {
     console.error('Error publishing assessment:', error);
     const message = error instanceof Error ? error.message : 'Failed to publish assessment';
-    res.status(500).json({ error: message, details: { stack: (error as any)?.stack } });
+    const statusCode =
+      message === 'Assessment not found'
+        ? 404
+        : message.startsWith('Not ready to publish:') ||
+            message.startsWith('Only approved assessments can be published') ||
+            message === 'Assessment is already published'
+          ? 400
+          : 500;
+    res.status(statusCode).json({ error: message });
   }
 });
 
