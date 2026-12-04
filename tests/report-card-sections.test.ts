@@ -39,7 +39,8 @@ describe('report-card section configuration', () => {
     assert.equal(canShowClassPosition(true, false), false);
     assert.equal(canShowClassPosition(true, false, true), true);
     assert.equal(canShowClassPosition(false, true), false);
-    assert.equal(canShowClassPosition(false, false, true), true);
+    assert.equal(canShowClassPosition(false, false, true), false);
+    assert.equal(canShowClassPosition(false, true, true), false);
   });
 
   it('shows enabled term sections in staff preview while keeping them hidden from parents before publication', () => {

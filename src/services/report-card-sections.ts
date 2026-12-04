@@ -128,7 +128,7 @@ export function canShowClassPosition(
   resultsPublished: boolean,
   includeUnpublishedPreview = false,
 ): boolean {
-  return includeUnpublishedPreview || (positionEnabled && resultsPublished);
+  return positionEnabled && (resultsPublished || includeUnpublishedPreview);
 }
 
 export function resolveClassTeacherReportComment(options: {
