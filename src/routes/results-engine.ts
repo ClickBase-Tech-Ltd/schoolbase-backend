@@ -585,6 +585,10 @@ router.get('/assessment/:assessmentId/audits', async (req: Request, res: Respons
   try {
     const { assessmentId } = req.params;
     const schoolId = await resolveSchoolId(req);
+    const requestedLimit = Number.parseInt(String(req.query.limit ?? '100'), 10);
+    const requestedOffset = Number.parseInt(String(req.query.offset ?? '0'), 10);
+    const limit = Number.isFinite(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 200) : 100;
+    const offset = Number.isFinite(requestedOffset) ? Math.max(requestedOffset, 0) : 0;
 
     if (!assessmentId) {
       return res.status(400).json({ error: 'Missing assessment ID' });
@@ -604,22 +608,68 @@ router.get('/assessment/:assessmentId/audits', async (req: Request, res: Respons
       return res.status(404).json({ error: 'Assessment not found' });
     }
 
-    const audits = await prisma.resultAudit.findMany({
-      where: { assessmentId, schoolId },
-      orderBy: { changedAt: 'desc' },
-    });
+    const where = { assessmentId, schoolId };
+    const [auditCount, audits] = await Promise.all([
+      prisma.resultAudit.count({ where }),
+      prisma.resultAudit.findMany({
+        where,
+        orderBy: [{ changedAt: 'desc' }, { id: 'desc' }],
+        skip: offset,
+        take: limit,
+        include: {
+          result: {
+            select: {
+              subject: true,
+              subjectRef: { select: { name: true } },
+              pupil: {
+                select: {
+                  firstName: true,
+                  lastName: true,
+                  middleName: true,
+                  admissionNo: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+    const actorIds = [...new Set(audits.map((audit) => audit.changedBy).filter((actorId) => actorId !== 'SYSTEM'))];
+    const actors = actorIds.length > 0
+      ? await prisma.user.findMany({
+          where: { id: { in: actorIds }, schoolId },
+          select: { id: true, name: true, role: true },
+        })
+      : [];
+    const actorById = new Map(actors.map((actor) => [actor.id, actor]));
 
     res.json({
       assessmentId,
-      auditCount: audits.length,
+      auditCount,
+      offset,
+      limit,
       audits: audits.map((audit) => ({
         id: audit.id,
         resultId: audit.resultId,
         pupilId: audit.pupilId,
         action: audit.action,
-        changes: JSON.parse(audit.changes || '{}'),
+        changes: (() => {
+          try {
+            const parsed: unknown = JSON.parse(audit.changes || '{}');
+            return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+          } catch {
+            return {};
+          }
+        })(),
         changedBy: audit.changedBy,
+        actorName: audit.changedBy === 'SYSTEM' ? 'System' : actorById.get(audit.changedBy)?.name ?? 'School staff',
+        actorRole: actorById.get(audit.changedBy)?.role ?? null,
         changedAt: audit.changedAt,
+        pupilName: audit.result
+          ? `${audit.result.pupil.lastName} ${audit.result.pupil.firstName}${audit.result.pupil.middleName ? ` ${audit.result.pupil.middleName}` : ''}`.trim()
+          : null,
+        admissionNo: audit.result?.pupil.admissionNo ?? null,
+        subjectName: audit.result?.subjectRef?.name ?? audit.result?.subject ?? null,
       })),
     });
   } catch (error: any) {
