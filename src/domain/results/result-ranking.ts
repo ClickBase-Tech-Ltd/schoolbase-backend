@@ -4,6 +4,7 @@ interface RankablePupil {
   id: string;
   firstName: string;
   lastName: string;
+  classId?: string | null;
   isActive?: boolean | null;
   status?: string | null;
 }
@@ -75,39 +76,46 @@ export function calculateClassPositions(results: RankableResult[]): ResultPositi
     .filter((result): result is RankableResult & { totalScore: number } =>
       typeof result.totalScore === 'number' && Number.isFinite(result.totalScore),
     );
-  const grouped = new Map<string, typeof activeResults>();
-
+  const classes = new Map<string, typeof activeResults>();
   for (const result of activeResults) {
-    const pupilResults = grouped.get(result.pupilId) ?? [];
-    pupilResults.push(result);
-    grouped.set(result.pupilId, pupilResults);
+    const classResults = classes.get(result.pupil.classId ?? '') ?? [];
+    classResults.push(result);
+    classes.set(result.pupil.classId ?? '', classResults);
   }
 
-  const pupils = [...grouped.entries()]
-    .map(([pupilId, pupilResults]) => ({
-      pupilId,
-      results: pupilResults,
-      averageScore: pupilResults.reduce((sum, result) => sum + result.totalScore, 0) / pupilResults.length,
-      pupilName: `${pupilResults[0].pupil.firstName} ${pupilResults[0].pupil.lastName}`,
-    }))
-    .sort((a, b) => {
-      if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
-      return a.pupilName.localeCompare(b.pupilName);
-    });
-
-  let position = 1;
-  let lastAverage = pupils[0]?.averageScore;
   const positions: ResultPosition[] = [];
+  for (const classResults of classes.values()) {
+    const pupilGroups = new Map<string, typeof activeResults>();
+    for (const result of classResults) {
+      const pupilResults = pupilGroups.get(result.pupilId) ?? [];
+      pupilResults.push(result);
+      pupilGroups.set(result.pupilId, pupilResults);
+    }
 
-  pupils.forEach((pupil, index) => {
-    if (pupil.averageScore !== lastAverage) {
-      position = index + 1;
-      lastAverage = pupil.averageScore;
-    }
-    for (const result of pupil.results) {
-      positions.push({ resultId: result.id, position });
-    }
-  });
+    const pupils = [...pupilGroups.values()]
+      .map((pupilResults) => ({
+        results: pupilResults,
+        averageScore: pupilResults.reduce((sum, result) => sum + result.totalScore, 0) / pupilResults.length,
+        pupilName: `${pupilResults[0].pupil.firstName} ${pupilResults[0].pupil.lastName}`,
+      }))
+      .sort((a, b) => {
+        if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
+        return a.pupilName.localeCompare(b.pupilName);
+      });
+
+    let position = 1;
+    let lastAverage = pupils[0]?.averageScore;
+
+    pupils.forEach((pupil, index) => {
+      if (pupil.averageScore !== lastAverage) {
+        position = index + 1;
+        lastAverage = pupil.averageScore;
+      }
+      for (const result of pupil.results) {
+        positions.push({ resultId: result.id, position });
+      }
+    });
+  }
 
   return positions;
 }

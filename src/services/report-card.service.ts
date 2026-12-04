@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { calculateClassPositions } from '../domain/results/result-ranking.js';
 import resolveReportSignatory from './signatory-resolver.js';
 import { getDistinctStudentCount } from './report-card-statistics.js';
 import { isPassingGrade, resolveGradeForScore, resolveStoredAssessmentTotal } from './result-score-calculation.js';
@@ -563,27 +564,50 @@ class ReportCardService {
         : 0;
 
     // Get student's class position (should be same across all subjects)
-    const classPosition = showClassPosition
-      ? results.find((result) => result.classPosition !== null)?.classPosition ?? null
-      : null;
-    const rankedPupils = classPosition === null
-      ? []
-      : await this.prisma.result.findMany({
+    const cohortClassId = assessment.classId ?? pupil.classId;
+    const rankingResults = showClassPosition
+      ? await this.prisma.result.findMany({
           where: {
             assessmentId,
-            classPosition: { not: null },
             assessment: { schoolId },
             pupil: {
               schoolId,
-              ...(assessment.classId ? { classId: assessment.classId } : {}),
+              classId: cohortClassId,
             },
           },
-          distinct: ['pupilId'],
-          select: { pupilId: true },
-        });
-    const classSize = classPosition !== null && rankedPupils.some((rankedPupil) => rankedPupil.pupilId === pupilId)
-      ? rankedPupils.length
-      : null;
+          select: {
+            id: true,
+            pupilId: true,
+            totalScore: true,
+            scores: true,
+            pupil: {
+              select: {
+                id: true,
+                firstName: true,
+                lastName: true,
+                classId: true,
+                isActive: true,
+                status: true,
+              },
+            },
+          },
+        })
+      : [];
+    const calculatedPositions = calculateClassPositions(rankingResults);
+    const rankByResultId = new Map(
+      calculatedPositions.map(({ resultId, position }) => [resultId, position]),
+    );
+    const classPosition = rankingResults
+      .filter((result) => result.pupilId === pupilId)
+      .map((result) => rankByResultId.get(result.id))
+      .find((position): position is number => position !== undefined) ?? null;
+    const classSize = classPosition === null
+      ? null
+      : new Set(
+          rankingResults
+            .filter((result) => rankByResultId.has(result.id))
+            .map((result) => result.pupilId),
+        ).size;
 
     const teacherRemark = resolveClassTeacherReportComment({
       termCommentsEnabled: reportCardSections?.teacherCommentsEnabled === true,

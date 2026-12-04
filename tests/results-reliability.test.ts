@@ -46,6 +46,22 @@ describe('results reliability helpers', () => {
     ]);
   });
 
+  it('calculates independent class positions when an assessment contains multiple classes', () => {
+    const results = [
+      { id: 'p4-first', pupilId: 'p4-first', pupil: { ...activePupil, id: 'p4-first', classId: 'primary-four' }, totalScore: 90, scores: null },
+      { id: 'p4-second', pupilId: 'p4-second', pupil: { ...activePupil, id: 'p4-second', classId: 'primary-four' }, totalScore: 70, scores: null },
+      { id: 'p3-first', pupilId: 'p3-first', pupil: { ...activePupil, id: 'p3-first', classId: 'primary-three' }, totalScore: 95, scores: null },
+      { id: 'p3-second', pupilId: 'p3-second', pupil: { ...activePupil, id: 'p3-second', classId: 'primary-three' }, totalScore: 60, scores: null },
+    ];
+
+    assert.deepEqual(calculateClassPositions(results), [
+      { resultId: 'p4-first', position: 1 },
+      { resultId: 'p4-second', position: 2 },
+      { resultId: 'p3-first', position: 1 },
+      { resultId: 'p3-second', position: 2 },
+    ]);
+  });
+
   it('clears stale positions and persists only active-pupil rankings', async () => {
     const results = [
       { id: 'active-result', pupilId: activePupil.id, pupil: activePupil, totalScore: 80, scores: '{"ca":15}' },
