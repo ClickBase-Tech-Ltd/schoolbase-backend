@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { classifyPlatformAuditEvent, normalizeLegacyPlatformAuditEvent, safeAuditPath } from '../src/services/platform-audit-events.js';
 import { classifyPlatformAuditEvent, extractPlatformAuditResourceId, inferPlatformAuditOutcome, normalizeLegacyPlatformAuditEvent, safeAuditPath } from '../src/services/platform-audit-events.js';
 
 assert.deepEqual(classifyPlatformAuditEvent('POST', '/schoolbase-admin/api/signups/approve'), {
@@ -35,6 +34,20 @@ assert.deepEqual(classifyPlatformAuditEvent('POST', '/api/competition/school/tou
   action: 'tournament.pupils.nominated',
   resourceType: 'Tournament nominations',
   summary: 'Nominated students for a tournament',
+});
+
+assert.deepEqual(classifyPlatformAuditEvent('POST', '/api/results/check'), {
+  category: 'ACADEMICS',
+  action: 'results.public_lookup',
+  resourceType: 'Public result access',
+  summary: 'Requested public result access',
+});
+
+assert.deepEqual(classifyPlatformAuditEvent('POST', '/api/results/check/pdf'), {
+  category: 'ACADEMICS',
+  action: 'results.public_report_download',
+  resourceType: 'Public report card',
+  summary: 'Requested a public report card',
 });
 
 assert.deepEqual(normalizeLegacyPlatformAuditEvent('API_POST_schoolbase-admin_api_signups_approve', 'POST /schoolbase-admin/api/signups/approve?email=private@example.com | status: 201'), {

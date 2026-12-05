@@ -39,6 +39,11 @@ function getSafeBodyFields(body: unknown) {
     .join(', ');
 }
 
+function isPublicResultAuditPath(path: string) {
+  const normalizedPath = path.split(/[?#]/, 1)[0]?.replace(/\/+$/, '') || '/';
+  return normalizedPath === '/api/results/check' || normalizedPath === '/api/results/check/pdf';
+}
+
 export async function recordActivity(data: {
   event: string;
   details: string;
@@ -83,7 +88,8 @@ export function activityAuditMiddleware(req: Request, res: Response, next: NextF
     path.includes('/health') ||
     path.includes('/api/admin/verify') ||
     path.includes('/ads/') ||
-    path.includes('/api/ads/')
+    path.includes('/api/ads/') ||
+    isPublicResultAuditPath(path)
   ) {
     next();
     return;

@@ -6,6 +6,8 @@ import { isPublicTutorialVideoUrl } from '../services/video-tutorial-media.js';
 import { Router, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
+import { recordActivity } from '../middleware/activityAudit.js';
+import { classifyPlatformAuditEvent, inferPlatformAuditOutcome } from '../services/platform-audit-events.js';
 import ReportCardService from '../services/report-card.service.js';
 import PDFReportCardService from '../services/pdf-report-card.service.js';
 import { sendAdmissionApplicantEmail, sendPlatformCommunicationEmail } from '../services/email.js';
@@ -62,6 +64,34 @@ const prisma = new PrismaClient() as ExtendedPrismaClient;
 const pdfReportCardService = new PDFReportCardService(prisma);
 const publicAdmissionRetryStore = new AdmissionDeliveryRetryStore(prisma);
 const adApplicationAttempts = new Map<string, number[]>();
+
+function trackPublicResultActivity(req: Request, res: Response, endpoint: string) {
+  const auditEvent = classifyPlatformAuditEvent('POST', endpoint);
+  let schoolId: string | undefined;
+
+  res.on('finish', () => {
+    const details = `Public result checker | POST ${endpoint} | status: ${res.statusCode}`;
+    void recordActivity({
+      event: endpoint.endsWith('/pdf') ? 'PUBLIC_RESULT_PDF_DOWNLOAD' : 'PUBLIC_RESULT_CHECK',
+      details,
+      schoolId,
+      category: auditEvent.category,
+      action: auditEvent.action,
+      outcome: inferPlatformAuditOutcome('', details),
+      resourceType: auditEvent.resourceType,
+      summary: auditEvent.summary,
+      requestId: typeof (req as Request & { requestId?: string }).requestId === 'string'
+        ? (req as Request & { requestId?: string }).requestId
+        : undefined,
+    }).catch((error) => {
+      console.warn('[AUDIT] Failed to record public result activity:', error instanceof Error ? error.message : error);
+    });
+  });
+
+  return (resolvedSchoolId: string) => {
+    schoolId = resolvedSchoolId;
+  };
+}
 
 router.get('/pricing', async (req: Request, res: Response) => {
   try {
@@ -1038,6 +1068,7 @@ router.get('/videos/:id', async (req: Request, res: Response) => {
 });
 
 router.post('/results/check/pdf', async (req: Request, res: Response) => {
+  const setAuditSchoolId = trackPublicResultActivity(req, res, '/api/results/check/pdf');
   try {
     const schoolCode = String(req.body?.schoolCode ?? '').trim().toLowerCase();
     const admissionNo = String(req.body?.admissionNo ?? '').trim();
@@ -1052,6 +1083,7 @@ router.post('/results/check/pdf', async (req: Request, res: Response) => {
     if (!school) {
       return res.status(404).json({ error: 'School not found for the provided school code' });
     }
+    setAuditSchoolId(school.id);
     if (school.resultAccessMode === 'PARENT_PORTAL_ONLY') {
       return res.status(403).json({ error: 'This school only allows parent-portal result access' });
     }
@@ -1150,6 +1182,7 @@ router.post('/results/check/pdf', async (req: Request, res: Response) => {
 });
 
 router.post('/results/check', async (req: Request, res: Response) => {
+  const setAuditSchoolId = trackPublicResultActivity(req, res, '/api/results/check');
   try {
     const schoolCode = String(req.body?.schoolCode ?? '').trim().toLowerCase();
     const admissionNo = String(req.body?.admissionNo ?? '').trim();
@@ -1165,6 +1198,7 @@ router.post('/results/check', async (req: Request, res: Response) => {
     if (!school) {
       return res.status(404).json({ error: 'School not found for the provided school code' });
     }
+    setAuditSchoolId(school.id);
 
     const pinAccessEnabled = Boolean(school.resultAccessPinEnabled);
     const mode = school.resultAccessMode || 'NONE';

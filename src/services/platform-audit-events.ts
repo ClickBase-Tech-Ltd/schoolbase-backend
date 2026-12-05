@@ -77,6 +77,8 @@ function classifyPath(method: string, path: string): PlatformAuditEvent {
   if (normalizedPath.includes('/ads/campaigns') && normalizedPath.endsWith('/submit')) return { category: 'MARKETING', action: 'campaign.submitted', resourceType: 'Advertising campaign', summary: 'Submitted an advertising campaign for review' };
   if (normalizedPath.includes('/ads/campaigns') && normalizedPath.endsWith('/approve')) return { category: 'MARKETING', action: 'campaign.approved', resourceType: 'Advertising campaign', summary: 'Approved an advertising campaign' };
   if (normalizedPath.includes('/ads/campaigns') && normalizedPath.endsWith('/live')) return { category: 'MARKETING', action: 'campaign.activated', resourceType: 'Advertising campaign', summary: 'Activated an advertising campaign' };
+  if (/\/results\/check\/pdf$/.test(normalizedPath)) return { category: 'ACADEMICS', action: 'results.public_report_download', resourceType: 'Public report card', summary: 'Requested a public report card' };
+  if (/\/results\/check$/.test(normalizedPath)) return { category: 'ACADEMICS', action: 'results.public_lookup', resourceType: 'Public result access', summary: 'Requested public result access' };
   if (/\/settings(?:\/|$)/.test(normalizedPath)) return { category: 'CONFIGURATION', action: 'platform.settings.updated', resourceType: 'Platform settings', summary: 'Updated platform settings' };
   if (/\/schools(?:\/|$)/.test(normalizedPath)) return genericEvent('SCHOOL', verb, 'School records');
   if (normalizedPath.includes('/students/import')) return { category: 'STUDENT', action: 'student.imported', resourceType: 'Student records', summary: 'Imported student records' };
