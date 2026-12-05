@@ -6,7 +6,11 @@ import axios from 'axios';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
-import { isValidEmail, sendSetupReminderEmail } from '../services/email.js';
+import {
+  isValidEmail,
+  sendSetupReminderEmail,
+  sendSubscriptionManualRenewalReminderEmail,
+} from '../services/email.js';
 import { getPlatformSettings, serializePlatformSettingValue, normalizeEmailList, parsePlatformSettingValue, platformSettingDefaults, competitionFeatureKeys } from '../services/platform-settings.js';
 import {
   billingMarkets,
@@ -36,7 +40,11 @@ import { allowPendingSignupReminder } from '../services/signup-rate-limit.js';
 import { attemptAndAuditSignupReminder } from '../services/signup-operations-audit.js';
 import { getSessionSecret } from '../services/security-config.js';
 import { buildSchoolSetupStatus } from '../services/onboarding.js';
-import { getRenewedExpiry, SUBSCRIPTION_TERM_DAYS } from '../services/subscription-billing.js';
+import {
+  getRenewedExpiry,
+  SUBSCRIPTION_GRACE_PERIOD_DAYS,
+  SUBSCRIPTION_TERM_DAYS,
+} from '../services/subscription-billing.js';
 import { buildSubscriptionReceiptPdf, getSubscriptionReceiptData, sendSubscriptionReceipt } from '../services/subscription-receipts.js';
 import { spawn } from 'node:child_process';
 import { access, mkdtemp, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
@@ -1074,6 +1082,13 @@ router.get('/subscription-payments', async (req: Request, res: Response) => {
         status: true,
         createdAt: true,
         subscriptionExpiresAt: true,
+        manualSubscriptionReminderCooldownUntil: true,
+        lastManualSubscriptionReminderAt: true,
+        lastManualSubscriptionReminderOutcome: true,
+        users: {
+          where: { role: 'SCHOOL_ADMIN', isActive: true },
+          select: { email: true },
+        },
       },
     });
     const billingCatalog = await getBillingMarketCatalog(prisma);
@@ -1092,7 +1107,6 @@ router.get('/subscription-payments', async (req: Request, res: Response) => {
     for (const log of planAssignmentLogs) {
       if (log.schoolId && !planAssignedAt.has(log.schoolId)) planAssignedAt.set(log.schoolId, log.createdAt);
     }
-
     const total = formattedPayments.length;
     const startIndex = (page - 1) * limit;
     const paginatedPayments = formattedPayments.slice(startIndex, startIndex + limit);
@@ -1102,6 +1116,14 @@ router.get('/subscription-payments', async (req: Request, res: Response) => {
       subscriptions: subscriptionSchools.map((school) => ({
         ...school,
         planAssignedAt: planAssignedAt.get(school.id) || null,
+        lastManualReminderAt: school.lastManualSubscriptionReminderAt,
+        lastManualReminderOutcome: school.lastManualSubscriptionReminderOutcome,
+        manualReminderAvailableAt: school.manualSubscriptionReminderCooldownUntil,
+        activeSchoolAdminCount: new Set(
+          school.users
+            .filter((user) => isValidEmail(user.email))
+            .map((user) => user.email.trim().toLowerCase()),
+        ).size,
         planListPriceMinor: getBillingMarket(school.country)
           ? billingCatalog[getBillingMarket(school.country)!.countryCode].plans[school.plan as 'STARTER' | 'GROWTH' | 'ENTERPRISE'].amountMinor
           : null,
@@ -3105,6 +3127,255 @@ function getPlanStudentLimit(plan: string): number | null {
   };
   return limits[plan] ?? null;
 }
+
+router.post('/schools/:schoolId/subscription-reminders', async (req: Request, res: Response) => {
+  const session = await requirePlatformAdminSession(req, res);
+  if (!session) return;
+
+  const schoolId = typeof req.params.schoolId === 'string' ? req.params.schoolId.trim() : '';
+  if (!schoolId) return res.status(400).json({ message: 'A valid school ID is required.' });
+
+  try {
+    const school = await prisma.school.findUnique({
+      where: { id: schoolId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        plan: true,
+        status: true,
+        archivedAt: true,
+        subscriptionExpiresAt: true,
+        manualSubscriptionReminderCooldownUntil: true,
+        users: {
+          where: { role: 'SCHOOL_ADMIN', isActive: true },
+          select: { email: true, name: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!school) return res.status(404).json({ message: 'School not found.' });
+    if (school.archivedAt) return res.status(409).json({ message: 'Restore this school before sending a renewal reminder.' });
+    if (!['STARTER', 'GROWTH', 'ENTERPRISE'].includes(school.plan) || !school.subscriptionExpiresAt) {
+      return res.status(409).json({ message: 'This school does not have an expiring paid subscription to remind.' });
+    }
+    if (school.status !== 'ACTIVE' && school.status !== 'SUSPENDED') {
+      return res.status(409).json({ message: 'A renewal reminder is not available for this subscription status.' });
+    }
+
+    const now = new Date();
+    const cooldownUntil = school.manualSubscriptionReminderCooldownUntil;
+    if (cooldownUntil && cooldownUntil > now) {
+      return res.status(429).json({
+        message: 'A manual renewal reminder was recently attempted. Please wait until the cooldown ends.',
+        retryAt: cooldownUntil.toISOString(),
+      });
+    }
+
+    const recipients = [...new Map(
+      school.users
+        .filter((user) => isValidEmail(user.email))
+        .map((user) => [user.email.trim().toLowerCase(), {
+          email: user.email.trim(),
+          name: user.name || 'School Administrator',
+        }]),
+    ).values()];
+    if (recipients.length === 0) {
+      await prisma.platformAuditLog.create({
+        data: {
+          event: 'SCHOOL_SUBSCRIPTION_MANUAL_REMINDER',
+          category: 'SUBSCRIPTION',
+          action: 'SEND_MANUAL_REMINDER',
+          outcome: 'FAILURE',
+          resourceType: 'SCHOOL',
+          resourceId: school.id,
+          summary: `Could not send renewal reminder to ${school.name}`,
+          actorRole: 'PLATFORM_ADMIN',
+          details: JSON.stringify({ reason: 'No active school administrator has a valid email address.' }),
+          schoolId: school.id,
+          userId: session,
+        },
+      });
+      return res.status(409).json({ message: 'No active school administrator has a valid email address.' });
+    }
+
+    const requestId = randomUUID();
+    const stage = `MANUAL_${requestId.replace(/-/g, '').slice(0, 20)}`;
+    const expiresAt = school.subscriptionExpiresAt;
+    const graceDeadline = new Date(expiresAt.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
+    const nextCooldownUntil = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const deliveryIds = recipients.map(() => randomUUID());
+    const audit = await prisma.$transaction(async (tx) => {
+      const claim = await tx.school.updateMany({
+        where: {
+          id: school.id,
+          archivedAt: null,
+          status: school.status,
+          plan: school.plan,
+          subscriptionExpiresAt: expiresAt,
+          OR: [
+            { manualSubscriptionReminderCooldownUntil: null },
+            { manualSubscriptionReminderCooldownUntil: { lte: now } },
+          ],
+        },
+        data: {
+          manualSubscriptionReminderCooldownUntil: nextCooldownUntil,
+          lastManualSubscriptionReminderAt: now,
+          lastManualSubscriptionReminderOutcome: 'PENDING',
+        },
+      });
+      if (claim.count !== 1) return null;
+
+      const auditRecord = await tx.platformAuditLog.create({
+        data: {
+          event: 'SCHOOL_SUBSCRIPTION_MANUAL_REMINDER',
+          category: 'SUBSCRIPTION',
+          action: 'SEND_MANUAL_REMINDER',
+          outcome: 'PENDING',
+          resourceType: 'SCHOOL',
+          resourceId: school.id,
+          summary: `Manual renewal reminder requested for ${school.name}`,
+          actorRole: 'PLATFORM_ADMIN',
+          requestId,
+          details: JSON.stringify({
+            requestId,
+            subscriptionExpiresAt: expiresAt.toISOString(),
+            recipientCount: recipients.length,
+            cooldownUntil: nextCooldownUntil.toISOString(),
+          }),
+          schoolId: school.id,
+          userId: session,
+        },
+      });
+      await tx.subscriptionReminderDelivery.createMany({
+        data: recipients.map((recipient, index) => ({
+          id: deliveryIds[index],
+          schoolId: school.id,
+          subscriptionExpiresAt: expiresAt,
+          stage,
+          recipientEmail: recipient.email.trim().toLowerCase(),
+          status: 'PROCESSING',
+          claimedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      });
+      return auditRecord;
+    });
+
+    if (!audit) {
+      const latestSchool = await prisma.school.findUnique({
+        where: { id: school.id },
+        select: { manualSubscriptionReminderCooldownUntil: true },
+      });
+      if (latestSchool?.manualSubscriptionReminderCooldownUntil && latestSchool.manualSubscriptionReminderCooldownUntil > now) {
+        return res.status(429).json({
+          message: 'A manual renewal reminder was recently attempted. Please wait until the cooldown ends.',
+          retryAt: latestSchool.manualSubscriptionReminderCooldownUntil.toISOString(),
+        });
+      }
+      return res.status(409).json({ message: 'The school subscription changed. Refresh the billing list and try again.' });
+    }
+
+    const expiryLabel = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(expiresAt);
+    const graceDeadlineLabel = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(graceDeadline);
+    const isInGracePeriod = school.status === 'ACTIVE' &&
+      now >= expiresAt &&
+      now < graceDeadline;
+    const gracePeriodHasEnded = now >= graceDeadline;
+    const reminderStatus = school.status === 'SUSPENDED' ? 'SUSPENDED' : 'ACTIVE';
+    const failures: Array<{ email: string; error: string }> = [];
+    let sentCount = 0;
+
+    for (const [index, recipient] of recipients.entries()) {
+      let deliveryError: string | null = null;
+      try {
+        await sendSubscriptionManualRenewalReminderEmail(
+          recipient.email,
+          school.name,
+          recipient.name,
+          school.plan,
+          expiryLabel,
+          graceDeadlineLabel,
+          reminderStatus,
+          isInGracePeriod,
+          gracePeriodHasEnded,
+        );
+      } catch (error) {
+        deliveryError = error instanceof Error ? error.message : String(error);
+      }
+
+      if (deliveryError) {
+        failures.push({ email: recipient.email, error: deliveryError.slice(0, 500) });
+        await prisma.subscriptionReminderDelivery.update({
+          where: { id: deliveryIds[index] },
+          data: { status: 'FAILED', claimedAt: new Date(), lastError: deliveryError.slice(0, 4000) },
+        });
+        continue;
+      }
+
+      await prisma.subscriptionReminderDelivery.update({
+        where: { id: deliveryIds[index] },
+        data: { status: 'SENT', sentAt: new Date(), lastError: null },
+      });
+      sentCount++;
+    }
+
+    const outcome = failures.length === 0 ? 'SUCCESS' : sentCount > 0 ? 'PARTIAL_FAILURE' : 'FAILURE';
+    const auditDetails = JSON.stringify({
+      requestId,
+      subscriptionExpiresAt: expiresAt.toISOString(),
+      recipientCount: recipients.length,
+      sentCount,
+      failedCount: failures.length,
+      cooldownUntil: nextCooldownUntil.toISOString(),
+    });
+    await prisma.$transaction([
+      prisma.school.update({
+        where: { id: school.id },
+        data: { lastManualSubscriptionReminderOutcome: outcome },
+      }),
+      prisma.platformAuditLog.update({
+        where: { id: audit.id },
+        data: { outcome, details: auditDetails },
+      }),
+    ]);
+
+    if (sentCount === 0) {
+      return res.status(502).json({
+        success: false,
+        message: 'The reminder could not be delivered to any school administrator. The attempt was recorded; check the audit log before trying again.',
+        failedCount: failures.length,
+        retryAt: nextCooldownUntil.toISOString(),
+        requestId,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: failures.length
+        ? `Reminder sent to ${sentCount} administrator${sentCount === 1 ? '' : 's'}; ${failures.length} delivery${failures.length === 1 ? '' : 'ies'} failed.`
+        : `Renewal reminder sent to ${sentCount} active school administrator${sentCount === 1 ? '' : 's'}.`,
+      sentCount,
+      failedCount: failures.length,
+      retryAt: nextCooldownUntil.toISOString(),
+      requestId,
+    });
+  } catch (error) {
+    console.error(`[platform subscriptions] Manual renewal reminder failed for school ${schoolId}:`, error);
+    return res.status(500).json({ message: 'Could not complete the renewal reminder request. Check the school audit history before retrying.' });
+  }
+});
 
 // PATCH /schoolbase-admin/api/schools - School management actions
 router.patch('/schools', async (req: Request, res: Response) => {

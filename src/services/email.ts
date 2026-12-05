@@ -4,6 +4,7 @@ import path from 'node:path';
 import { PrismaClient } from '@prisma/client';
 import { resolvePublicResultsUrl } from './public-url.js';
 import { getPlatformSettingValue, normalizeEmailList } from './platform-settings.js';
+import { SUBSCRIPTION_GRACE_PERIOD_DAYS } from './subscription-billing.js';
 
 const prisma = new PrismaClient();
 
@@ -2723,34 +2724,49 @@ export async function sendSubscriptionExpiryWarningEmail(
   adminName: string,
   daysRemaining: number,
   expiryDate: string,
-  plan: string
+  plan: string,
+  graceDeadlineDate = '',
 ) {
   try {
     if (!isValidEmail(email)) {
       throw new Error(`Invalid email address: ${email}`);
     }
 
-    const subject = daysRemaining === 1 
-      ? `Urgent: Your SchoolBase subscription expires tomorrow`
-      : `Reminder: Your SchoolBase subscription expires in ${daysRemaining} days`;
+    const subject = daysRemaining < 0
+      ? 'Action needed: your SchoolBase renewal grace period is ending'
+      : daysRemaining === 0
+        ? 'Action needed: your SchoolBase subscription expires today'
+        : daysRemaining === 1
+          ? 'Action needed: your SchoolBase subscription expires tomorrow'
+          : `Reminder: your SchoolBase subscription expires in ${daysRemaining} days`;
+    const expiryMessage = daysRemaining < 0
+      ? `Your subscription expired on ${expiryDate}. Your ${SUBSCRIPTION_GRACE_PERIOD_DAYS}-day renewal grace period ends on ${graceDeadlineDate || 'the date shown in your subscription settings'}. Renew before then to avoid interruption.`
+      : daysRemaining === 0
+        ? `Your subscription expires today, ${expiryDate}. A ${SUBSCRIPTION_GRACE_PERIOD_DAYS}-day grace period follows expiry, during which you can renew without interruption.`
+        : `Your SchoolBase ${plan} subscription for ${schoolName} expires on ${expiryDate} (${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining).`;
+    const body = `${expiryMessage}
 
-    const body = `This is a reminder that your SchoolBase ${plan} subscription for ${schoolName} will expire on ${expiryDate} (${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining).
+Renew at https://schoolbase.live/admin/subscription to keep your school's access uninterrupted. Renewal reminders are sent to active school administrators.
 
-To ensure uninterrupted access to all SchoolBase features, please renew your subscription immediately at https://schoolbase.live/admin/subscription
+About renewal
+Renewal extends access by another 90-day billing term. Renewing before expiry adds the term to your current expiry date; renewing after expiry starts a new term from the payment date.
 
-About Renewal
-Renewing takes less than 2 minutes. Your access will continue immediately after payment. After renewal, your subscription will be extended for another month.
-
-If you need assistance or have questions, our support team is available 24/7. Reply to this email or contact support@schoolbase.live`;
+If you need assistance or have questions, reply to this email or contact support@schoolbase.live.`;
 
     const paragraphs = body.split('\n\n').filter(p => p.trim());
+    const escapeHtml = (value: string) => value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
     const bodyHtml = paragraphs
-      .map(p => `<p style="margin: 16px 0; line-height: 1.6;">${p.replace(/\n/g, '<br>')}</p>`)
+      .map(p => `<p style="margin: 16px 0; line-height: 1.6;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`)
       .join('');
 
     const textBody = `${body}\n\nBest regards,\nThe SchoolBase Team`;
 
-    await transporter.sendMail({
+    const delivery = await transporter.sendMail({
       from: process.env.SMTP_FROM || process.env.EMAIL_FROM || 'noreply@schoolbase.live',
       to: email,
       subject: subject,
@@ -2772,8 +2788,8 @@ If you need assistance or have questions, our support team is available 24/7. Re
                 <p class="header-subtitle">${subject}</p>
               </div>
               <div class="content">
-                <p>Hello ${adminName},</p>
-                <p style="font-size: 14px; color: ${BRAND.textMuted};">For: <strong>${schoolName}</strong></p>
+                <p>Hello ${escapeHtml(adminName)},</p>
+                <p style="font-size: 14px; color: ${BRAND.textMuted};">For: <strong>${escapeHtml(schoolName)}</strong></p>
                 ${bodyHtml}
                 <div style="margin-top: 32px; border-top: 1px solid ${BRAND.border}; padding-top: 16px;">
                   <p>Best regards,<br><strong>The SchoolBase Team</strong></p>
@@ -2788,11 +2804,96 @@ If you need assistance or have questions, our support team is available 24/7. Re
         </html>
       `,
     });
+    assertSmtpAcceptedRecipients(delivery, [email]);
 
     console.log(`Subscription expiry warning email sent to ${email} (${daysRemaining} days remaining)`);
     return true;
   } catch (error) {
     console.error('Failed to send subscription expiry warning email:', error);
+    throw error;
+  }
+}
+
+export async function sendSubscriptionManualRenewalReminderEmail(
+  email: string,
+  schoolName: string,
+  adminName: string,
+  plan: string,
+  expiryDate: string,
+  graceDeadlineDate: string,
+  subscriptionStatus: 'ACTIVE' | 'SUSPENDED',
+  isInGracePeriod: boolean,
+  gracePeriodHasEnded: boolean,
+) {
+  try {
+    if (!isValidEmail(email)) {
+      throw new Error(`Invalid email address: ${email}`);
+    }
+
+    const subject = subscriptionStatus === 'SUSPENDED'
+      ? 'SchoolBase subscription renewal — restore your school access'
+      : isInGracePeriod
+        ? 'SchoolBase subscription renewal — grace period reminder'
+        : gracePeriodHasEnded
+          ? 'Your SchoolBase subscription has expired — renew now'
+          : 'A reminder to renew your SchoolBase subscription';
+    const renewalMessage = subscriptionStatus === 'SUSPENDED'
+      ? `Your ${plan} subscription expired on ${expiryDate}, and access to your school workspace is currently paused. Renewing will restore access and start a new 90-day billing term from the payment date.`
+      : isInGracePeriod
+        ? `Your ${plan} subscription expired on ${expiryDate}. Your ${SUBSCRIPTION_GRACE_PERIOD_DAYS}-day renewal grace period ends on ${graceDeadlineDate}. Please renew before then to avoid interruption.`
+        : gracePeriodHasEnded
+          ? `Your ${plan} subscription expired on ${expiryDate}, and the ${SUBSCRIPTION_GRACE_PERIOD_DAYS}-day grace period ended on ${graceDeadlineDate}. Renew immediately to avoid interruption; a new 90-day billing term starts from the payment date.`
+          : `Your ${plan} subscription expires on ${expiryDate}. Renew before it expires to keep your school's access uninterrupted.`;
+    const body = `${renewalMessage}
+
+Review your plan and renew securely at https://schoolbase.live/admin/subscription.
+
+Each paid subscription lasts 90 days. Renewing before expiry adds the new term to your current expiry date; renewing after expiry starts a new term from the payment date.
+
+If you have already renewed, please disregard this message. For help, reply to this email or contact support@schoolbase.live.`;
+    const escapeHtml = (value: string) => value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    const bodyHtml = body
+      .split('\n\n')
+      .map((paragraph) => `<p style="margin: 16px 0; line-height: 1.6;">${escapeHtml(paragraph).replace(/\n/g, '<br>')}</p>`)
+      .join('');
+    const delivery = await transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.EMAIL_FROM || 'noreply@schoolbase.live',
+      to: email,
+      subject,
+      text: `${body}\n\nBest regards,\nThe SchoolBase Team`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <head><meta charset="utf-8"><style>${EMAIL_STYLES}</style></head>
+          <body>
+            <div class="email-container">
+              <div class="header">
+                <h1 style="font-size: 24px; color: ${BRAND.surface};">SchoolBase</h1>
+                <p class="header-subtitle">${escapeHtml(subject)}</p>
+              </div>
+              <div class="content">
+                <p>Hello ${escapeHtml(adminName)},</p>
+                <p style="font-size: 14px; color: ${BRAND.textMuted};">For: <strong>${escapeHtml(schoolName)}</strong></p>
+                ${bodyHtml}
+                <div style="margin-top: 32px; border-top: 1px solid ${BRAND.border}; padding-top: 16px;">
+                  <p>Best regards,<br><strong>The SchoolBase Team</strong></p>
+                </div>
+              </div>
+              <div class="footer"><p class="footer-text">&copy; 2026 SchoolBase. All rights reserved.</p></div>
+            </div>
+          </body>
+        </html>
+      `,
+    });
+    assertSmtpAcceptedRecipients(delivery, [email]);
+    return true;
+  } catch (error) {
+    console.error('Failed to send manual subscription renewal reminder:', error);
     throw error;
   }
 }

@@ -1,11 +1,22 @@
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient, SchoolPlan } from '@prisma/client';
 import cron from 'node-cron';
+import {
+  getSubscriptionReminderStage,
+  getUtcCalendarDaysUntilExpiry,
+  isSubscriptionPastGracePeriod,
+  SUBSCRIPTION_GRACE_PERIOD_DAYS,
+} from '../services/subscription-billing.js';
 import {
   sendSubscriptionPaymentSuccessEmail,
   sendSubscriptionExpiryWarningEmail,
 } from '../services/email.js';
 
 const prisma = new PrismaClient();
+const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
+const STALE_CLAIM_MILLISECONDS = 30 * 60 * 1000;
+const FAILED_RETRY_INTERVAL_MILLISECONDS = 6 * 60 * 60 * 1000;
+const MAX_RETRIES_PER_RUN = 250;
+const PAID_PLANS: SchoolPlan[] = [SchoolPlan.STARTER, SchoolPlan.GROWTH, SchoolPlan.ENTERPRISE];
 
 interface EmailCheckResult {
   checked: number;
@@ -13,146 +24,257 @@ interface EmailCheckResult {
   errors: string[];
 }
 
-/**
- * Check for subscriptions expiring in 7 and 1 day and send warning emails
- */
-export async function checkAndSendSubscriptionExpiryEmails(): Promise<EmailCheckResult> {
-  const result: EmailCheckResult = {
-    checked: 0,
-    emailsSent: 0,
-    errors: [],
+interface ReminderSchool {
+  id: string;
+  name: string;
+  plan: string;
+  status: string;
+  subscriptionExpiresAt: Date | null;
+}
+
+function formatUtcDate(date: Date): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(date);
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+}
+
+async function claimReminder(
+  input: {
+    schoolId: string;
+    subscriptionExpiresAt: Date;
+    stage: string;
+    recipientEmail: string;
+  },
+  now: Date,
+): Promise<boolean> {
+  try {
+    await prisma.subscriptionReminderDelivery.create({
+      data: {
+        ...input,
+        status: 'PROCESSING',
+        claimedAt: now,
+      },
+    });
+    return true;
+  } catch (error) {
+    if (!isUniqueConstraintError(error)) throw error;
+  }
+
+  const reclaimed = await prisma.subscriptionReminderDelivery.updateMany({
+    where: {
+      ...input,
+      OR: [
+        { status: 'FAILED', claimedAt: { lt: new Date(now.getTime() - FAILED_RETRY_INTERVAL_MILLISECONDS) } },
+        { status: 'PROCESSING', claimedAt: { lt: new Date(now.getTime() - STALE_CLAIM_MILLISECONDS) } },
+      ],
+    },
+    data: {
+      status: 'PROCESSING',
+      claimedAt: now,
+      lastError: null,
+    },
+  });
+  return reclaimed.count === 1;
+}
+
+async function sendReminder(
+  input: {
+    school: ReminderSchool;
+    stage: string;
+    recipientEmail: string;
+    adminName: string;
+    daysUntilExpiry: number;
+  },
+  now: Date,
+): Promise<boolean> {
+  const expiresAt = input.school.subscriptionExpiresAt;
+  if (!expiresAt) return false;
+
+  const deliveryKey = {
+    schoolId: input.school.id,
+    subscriptionExpiresAt: expiresAt,
+    stage: input.stage,
+    recipientEmail: input.recipientEmail.trim().toLowerCase(),
   };
+  const claimed = await claimReminder(deliveryKey, now);
+  if (!claimed) return false;
 
   try {
-    const now = new Date();
+    const graceDeadline = new Date(expiresAt.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * DAY_IN_MILLISECONDS);
+    await sendSubscriptionExpiryWarningEmail(
+      input.recipientEmail,
+      input.school.name,
+      input.adminName,
+      input.daysUntilExpiry,
+      formatUtcDate(expiresAt),
+      input.school.plan,
+      formatUtcDate(graceDeadline),
+    );
+    await prisma.subscriptionReminderDelivery.updateMany({
+      where: deliveryKey,
+      data: { status: 'SENT', sentAt: new Date(), lastError: null },
+    });
+    return true;
+  } catch (error) {
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    await prisma.subscriptionReminderDelivery.updateMany({
+      where: deliveryKey,
+      data: { status: 'FAILED', claimedAt: new Date(), lastError: errorMessage.slice(0, 4000) },
+    });
+    throw error;
+  }
+}
 
+async function retryFailedReminders(now: Date, result: EmailCheckResult): Promise<void> {
+  const staleClaimBefore = new Date(now.getTime() - STALE_CLAIM_MILLISECONDS);
+  const retries = await prisma.subscriptionReminderDelivery.findMany({
+    where: {
+      NOT: { stage: { startsWith: 'MANUAL_' } },
+      OR: [
+        { status: 'FAILED', claimedAt: { lt: new Date(now.getTime() - FAILED_RETRY_INTERVAL_MILLISECONDS) } },
+        { status: 'PROCESSING', claimedAt: { lt: staleClaimBefore } },
+      ],
+    },
+    include: {
+      school: {
+        select: { id: true, name: true, plan: true, status: true, subscriptionExpiresAt: true },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+    take: MAX_RETRIES_PER_RUN,
+  });
+
+  for (const delivery of retries) {
+    const school = delivery.school;
+    const expiry = school.subscriptionExpiresAt;
+    if (
+      school.status !== 'ACTIVE' ||
+      !expiry ||
+      expiry.getTime() !== delivery.subscriptionExpiresAt.getTime() ||
+      !PAID_PLANS.includes(school.plan) ||
+      isSubscriptionPastGracePeriod(expiry, now)
+    ) {
+      await prisma.subscriptionReminderDelivery.updateMany({
+        where: { id: delivery.id, status: delivery.status, claimedAt: delivery.claimedAt },
+        data: { status: 'SUPERSEDED', lastError: null },
+      });
+      continue;
+    }
+
+    const daysUntilExpiry = getUtcCalendarDaysUntilExpiry(expiry, now);
+    try {
+      if (await sendReminder({
+        school,
+        stage: delivery.stage,
+        recipientEmail: delivery.recipientEmail,
+        adminName: 'School administrator',
+        daysUntilExpiry,
+      }, now)) {
+        result.emailsSent++;
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      result.errors.push(`Failed to retry subscription reminder for ${school.name} (${delivery.recipientEmail}): ${errorMessage}`);
+      console.error('[SubscriptionEmails] Failed to retry subscription reminder:', error);
+    }
+  }
+}
+
+/**
+ * Sends 14-, 7-, 3-, 1-day and expiry-day reminders, plus a warning 24 hours before suspension.
+ */
+export async function checkAndSendSubscriptionExpiryEmails(): Promise<EmailCheckResult> {
+  const result: EmailCheckResult = { checked: 0, emailsSent: 0, errors: [] };
+  const now = new Date();
+
+  try {
     console.log(`[SubscriptionEmails] Starting expiry email check at ${now.toISOString()}`);
+    await retryFailedReminders(now, result);
 
-    // Check for schools expiring in 7 days
-    const sevenDaysFromNow = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-    sevenDaysFromNow.setHours(0, 0, 0, 0);
-
-    const schoolsExpiringIn7Days = await prisma.school.findMany({
+    const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    const reminderWindowStart = new Date(todayUtc - 2 * DAY_IN_MILLISECONDS);
+    const reminderWindowEnd = new Date(todayUtc + 15 * DAY_IN_MILLISECONDS);
+    const schools = await prisma.school.findMany({
       where: {
         status: 'ACTIVE',
-        subscriptionExpiresAt: {
-          gte: sevenDaysFromNow,
-          lt: new Date(sevenDaysFromNow.getTime() + 24 * 60 * 60 * 1000),
-        },
+        plan: { in: PAID_PLANS },
+        subscriptionExpiresAt: { gte: reminderWindowStart, lt: reminderWindowEnd },
       },
       select: {
         id: true,
         name: true,
         plan: true,
+        status: true,
         subscriptionExpiresAt: true,
         users: {
-          where: { role: 'SCHOOL_ADMIN' },
+          where: { role: 'SCHOOL_ADMIN', isActive: true },
           select: { email: true, name: true },
-          take: 1,
         },
       },
     });
 
-    for (const school of schoolsExpiringIn7Days) {
-      if (!school.users.length) continue;
+    for (const school of schools) {
+      const expiry = school.subscriptionExpiresAt;
+      if (!expiry) continue;
+      const dueReminder = getSubscriptionReminderStage(expiry, now);
+      if (!dueReminder) continue;
 
-      const admin = school.users[0];
-      const expiryDate = new Date(school.subscriptionExpiresAt!).toLocaleDateString();
+      result.checked++;
+      if (school.users.length === 0) {
+        result.errors.push(`No active school administrator email is available for ${school.name}.`);
+        continue;
+      }
 
-      try {
-        await sendSubscriptionExpiryWarningEmail(
-          admin.email,
-          school.name,
-          admin.name,
-          7,
-          expiryDate,
-          school.plan
-        );
-        result.emailsSent++;
-        console.log(`[SubscriptionEmails] ✓ 7-day warning sent to ${school.name} (${admin.email})`);
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        result.errors.push(`Failed to send 7-day warning to ${school.name}: ${errorMsg}`);
-        console.error(`[SubscriptionEmails] ✗ Error sending 7-day warning:`, error);
+      for (const admin of school.users) {
+        try {
+          if (await sendReminder({
+            school,
+            stage: dueReminder.stage,
+            recipientEmail: admin.email,
+            adminName: admin.name,
+            daysUntilExpiry: dueReminder.daysUntilExpiry,
+          }, now)) {
+            result.emailsSent++;
+          }
+        } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          result.errors.push(`Failed to send subscription reminder to ${school.name} (${admin.email}): ${errorMessage}`);
+          console.error('[SubscriptionEmails] Failed to send subscription reminder:', error);
+        }
       }
     }
-
-    // Check for schools expiring in 1 day
-    const oneDayFromNow = new Date(now.getTime() + 1 * 24 * 60 * 60 * 1000);
-    oneDayFromNow.setHours(0, 0, 0, 0);
-
-    const schoolsExpiringIn1Day = await prisma.school.findMany({
-      where: {
-        status: 'ACTIVE',
-        subscriptionExpiresAt: {
-          gte: oneDayFromNow,
-          lt: new Date(oneDayFromNow.getTime() + 24 * 60 * 60 * 1000),
-        },
-      },
-      select: {
-        id: true,
-        name: true,
-        plan: true,
-        subscriptionExpiresAt: true,
-        users: {
-          where: { role: 'SCHOOL_ADMIN' },
-          select: { email: true, name: true },
-          take: 1,
-        },
-      },
-    });
-
-    for (const school of schoolsExpiringIn1Day) {
-      if (!school.users.length) continue;
-
-      const admin = school.users[0];
-      const expiryDate = new Date(school.subscriptionExpiresAt!).toLocaleDateString();
-
-      try {
-        await sendSubscriptionExpiryWarningEmail(
-          admin.email,
-          school.name,
-          admin.name,
-          1,
-          expiryDate,
-          school.plan
-        );
-        result.emailsSent++;
-        console.log(`[SubscriptionEmails] ✓ 1-day warning sent to ${school.name} (${admin.email})`);
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        result.errors.push(`Failed to send 1-day warning to ${school.name}: ${errorMsg}`);
-        console.error(`[SubscriptionEmails] ✗ Error sending 1-day warning:`, error);
-      }
-    }
-
-    result.checked = schoolsExpiringIn7Days.length + schoolsExpiringIn1Day.length;
 
     console.log(
-      `[SubscriptionEmails] Job completed: ${result.emailsSent} emails sent, ${result.errors.length} errors`
+      `[SubscriptionEmails] Job completed: ${result.emailsSent} emails sent, ${result.errors.length} errors`,
     );
     return result;
   } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    result.errors.push(`Job failed: ${errorMsg}`);
-    console.error('[SubscriptionEmails] ✗ Job error:', error);
+    const errorMessage = error instanceof Error ? error.message : String(error);
+    result.errors.push(`Job failed: ${errorMessage}`);
+    console.error('[SubscriptionEmails] Job error:', error);
     return result;
   }
 }
 
 /**
- * Initialize the subscription email check job
- * Runs every day at 8:00 AM UTC
+ * Initialize the subscription email check job.
+ * Runs hourly so the final grace-period warning is sent close to its deadline.
  */
 export function initializeSubscriptionEmailJob() {
   try {
-    // Cron: 0 8 * * * = every day at 8:00 AM UTC
-    const task = cron.schedule('0 8 * * *', async () => {
+    const task = cron.schedule('0 * * * *', async () => {
       console.log('[SubscriptionEmails] Cron job triggered');
       await checkAndSendSubscriptionExpiryEmails();
     });
 
-    console.log('✓ Subscription email job initialized (runs daily at 8:00 AM UTC)');
+    console.log('✓ Subscription email job initialized (runs hourly)');
     return task;
   } catch (error) {
     console.error('✗ Failed to initialize subscription email job:', error);
@@ -160,19 +282,13 @@ export function initializeSubscriptionEmailJob() {
   }
 }
 
-/**
- * Stop the subscription email job (for graceful shutdown)
- */
-export function stopSubscriptionEmailJob(task: any) {
-  if (task) {
-    task.stop();
-    console.log('[SubscriptionEmails] Job stopped');
-  }
+export function stopSubscriptionEmailJob(task: { stop: () => void } | null | undefined) {
+  task?.stop();
+  if (task) console.log('[SubscriptionEmails] Job stopped');
 }
 
 /**
- * Send subscription payment success email
- * Call this directly after successful payment verification
+ * Send subscription payment success email after successful payment verification.
  */
 export async function sendPaymentSuccessEmail(
   email: string,
@@ -180,7 +296,7 @@ export async function sendPaymentSuccessEmail(
   adminName: string,
   plan: string,
   amount: string,
-  expiryDate: string
+  expiryDate: string,
 ) {
   try {
     await sendSubscriptionPaymentSuccessEmail(email, schoolName, adminName, plan, amount, expiryDate);

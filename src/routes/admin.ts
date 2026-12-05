@@ -46,6 +46,11 @@ import { AdmissionDeliveryRetryStore } from '../services/admission-delivery-retr
 import { resolveStoredAssessmentTotal } from '../services/result-score-calculation.js';
 import { buildSubscriptionReceiptPdf, getSubscriptionReceiptData, listSchoolSubscriptionReceipts } from '../services/subscription-receipts.js';
 import { chooseCountryRepresentativeForSchool } from '../services/country-work-assignment.js';
+import {
+  getDaysUntilSubscriptionSuspension,
+  isSubscriptionPastGracePeriod,
+  SUBSCRIPTION_GRACE_PERIOD_DAYS,
+} from '../services/subscription-billing.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -12112,19 +12117,42 @@ router.get('/subscription/status', async (req: Request, res: Response) => {
     const now = new Date();
     let subscriptionStatus = 'UNKNOWN';
     let daysRemaining = 0;
+    let daysUntilSuspension = 0;
     let message = '';
+    let renewalNotice: {
+      type: 'EXPIRING' | 'GRACE_PERIOD' | 'SUSPENDED';
+      title: string;
+      message: string;
+    } | null = null;
+    const isPaidPlan = ['STARTER', 'GROWTH', 'ENTERPRISE'].includes(school.plan);
 
     if (school.status === 'ACTIVE') {
       if (school.subscriptionExpiresAt) {
         const expiryDate = new Date(school.subscriptionExpiresAt);
         daysRemaining = Math.ceil((expiryDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+        daysUntilSuspension = getDaysUntilSubscriptionSuspension(expiryDate, now);
 
-        if (daysRemaining > 0) {
+        if (now < expiryDate) {
           subscriptionStatus = 'ACTIVE';
           message = `Your ${school.plan} plan is active`;
+          if (isPaidPlan && daysRemaining <= 14) {
+            renewalNotice = {
+              type: 'EXPIRING',
+              title: daysRemaining <= 3 ? 'Your subscription is nearly due' : 'Plan ahead for renewal',
+              message: `Your subscription expires on ${expiryDate.toLocaleDateString()}. Renew now to keep access uninterrupted.`,
+            };
+          }
+        } else if (!isSubscriptionPastGracePeriod(expiryDate, now)) {
+          subscriptionStatus = 'EXPIRED';
+          message = 'Your subscription has expired; access remains available during the renewal grace period';
+          renewalNotice = {
+            type: 'GRACE_PERIOD',
+            title: 'Renewal grace period',
+            message: `Your ${SUBSCRIPTION_GRACE_PERIOD_DAYS}-day grace period ends in ${daysUntilSuspension} day${daysUntilSuspension === 1 ? '' : 's'}. Renew now to avoid interruption.`,
+          };
         } else {
           subscriptionStatus = 'EXPIRED';
-          message = 'Your subscription has expired';
+          message = 'Your subscription has expired and the renewal grace period has ended';
         }
       } else {
         subscriptionStatus = 'ACTIVE';
@@ -12149,6 +12177,13 @@ router.get('/subscription/status', async (req: Request, res: Response) => {
     } else if (school.status === 'SUSPENDED') {
       subscriptionStatus = 'SUSPENDED';
       message = 'Your subscription has been suspended';
+      if (isPaidPlan && school.subscriptionExpiresAt && isSubscriptionPastGracePeriod(school.subscriptionExpiresAt, now)) {
+        renewalNotice = {
+          type: 'SUSPENDED',
+          title: 'Subscription access is paused',
+          message: 'Renew your subscription to restore access to your school workspace.',
+        };
+      }
     } else if (school.status === 'CANCELLED') {
       subscriptionStatus = 'CANCELLED';
       message = 'Your subscription has been cancelled';
@@ -12167,9 +12202,20 @@ router.get('/subscription/status', async (req: Request, res: Response) => {
       trialEndsAt: school.trialEndsAt,
       subscriptionExpiresAt: school.subscriptionExpiresAt,
       daysRemaining,
+      gracePeriodDays: SUBSCRIPTION_GRACE_PERIOD_DAYS,
+      daysUntilSuspension,
       message,
-      canRenew: ['EXPIRED', 'TRIAL_EXPIRED', 'CANCELLED'].includes(subscriptionStatus),
+      canRenew: (
+        ['EXPIRED', 'TRIAL_EXPIRED', 'CANCELLED'].includes(subscriptionStatus) ||
+        (isPaidPlan && subscriptionStatus === 'ACTIVE' && Boolean(school.subscriptionExpiresAt) && daysRemaining <= 14) ||
+        (
+          isPaidPlan &&
+          subscriptionStatus === 'SUSPENDED' &&
+          Boolean(school.subscriptionExpiresAt && isSubscriptionPastGracePeriod(school.subscriptionExpiresAt, now))
+        )
+      ),
       canUpgrade: subscriptionStatus === 'ACTIVE' && ['STARTER', 'GROWTH'].includes(school.plan),
+      renewalNotice,
     });
   } catch (error) {
     console.error('Error fetching subscription status:', error);

@@ -3,6 +3,7 @@ import { jwtVerify } from 'jose';
 import { PrismaClient } from '@prisma/client';
 import { resolveSchoolScope } from '../services/security-context.js';
 import { getSessionSecret } from '../services/security-config.js';
+import { isSubscriptionPastGracePeriod } from '../services/subscription-billing.js';
 
 const prisma = new PrismaClient();
 
@@ -43,8 +44,8 @@ export async function checkSubscription(schoolId: string): Promise<SubscriptionC
 
     const now = new Date();
     if (school.status === 'ACTIVE') {
-      if (school.subscriptionExpiresAt && now >= new Date(school.subscriptionExpiresAt)) {
-        return { isActive: false, reason: `Subscription expired on ${school.subscriptionExpiresAt}`, school };
+      if (school.subscriptionExpiresAt && isSubscriptionPastGracePeriod(school.subscriptionExpiresAt, now)) {
+        return { isActive: false, reason: `Subscription grace period ended after ${school.subscriptionExpiresAt}`, school };
       }
       return { isActive: true, school };
     }

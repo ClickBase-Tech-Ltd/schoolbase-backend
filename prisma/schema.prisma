@@ -62,6 +62,9 @@ model School {
   tuitionFinancingParticipationEnabled   Boolean                            @default(false)
   tuitionFinancingParticipationUpdatedAt DateTime?
   tuitionFinancingParticipationUpdatedBy String?
+  manualSubscriptionReminderCooldownUntil DateTime?
+  lastManualSubscriptionReminderAt       DateTime?
+  lastManualSubscriptionReminderOutcome  String?                            @db.VarChar(24)
   admissionsOpeningDate                  DateTime?
   admissionsClosingDate                  DateTime?
   admissionsIntroText                    String?                            @db.LongText
@@ -72,6 +75,7 @@ model School {
   academicYears                          AcademicYear[]
   admissionApplications                  AdmissionApplication[]
   schoolAdminNotifications               SchoolAdminNotification[]
+  subscriptionReminderDeliveries         SubscriptionReminderDelivery[]
   admissionApplicationEvents             AdmissionApplicationEvent[]
   admissionExportAudits                  AdmissionExportAudit[]
   admissionCounters                      AdmissionCounter[]
@@ -3445,6 +3449,25 @@ model SchoolAdminNotification {
   @@index([recipientUserId, readAt, createdAt])
   @@index([schoolId, createdAt])
   @@index([admissionApplicationId])
+}
+
+model SubscriptionReminderDelivery {
+  id                     String   @id @default(cuid()) @db.VarChar(191)
+  schoolId               String   @db.VarChar(191)
+  subscriptionExpiresAt  DateTime
+  stage                  String   @db.VarChar(32)
+  recipientEmail         String   @db.VarChar(191)
+  status                 String   @default("PROCESSING") @db.VarChar(24)
+  claimedAt              DateTime @default(now())
+  sentAt                 DateTime?
+  lastError              String?  @db.Text
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  school                 School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+
+  @@unique([schoolId, subscriptionExpiresAt, stage, recipientEmail], map: "SubscriptionReminderDelivery_cycle_recipient_key")
+  @@index([schoolId, subscriptionExpiresAt])
+  @@index([status, claimedAt])
 }
 
 model AdmissionDeliveryAttempt {

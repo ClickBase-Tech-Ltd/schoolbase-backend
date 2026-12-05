@@ -1,8 +1,43 @@
 export const SUBSCRIPTION_TERM_DAYS = 90;
+export const SUBSCRIPTION_GRACE_PERIOD_DAYS = 3;
 const DAY_IN_MILLISECONDS = 24 * 60 * 60 * 1000;
+const RENEWAL_REMINDER_DAYS = [14, 7, 3, 1, 0] as const;
 
 export type SubscriptionPlan = 'STARTER' | 'GROWTH' | 'ENTERPRISE';
 export type SubscriptionBillingIntent = 'NEW' | 'RENEWAL' | 'UPGRADE';
+export type SubscriptionReminderStage = `DAYS_${number}` | 'GRACE_24_HOURS';
+
+export function getUtcCalendarDaysUntilExpiry(expiryDate: Date, now: Date): number {
+  const expiryDay = Date.UTC(expiryDate.getUTCFullYear(), expiryDate.getUTCMonth(), expiryDate.getUTCDate());
+  const currentDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  return Math.round((expiryDay - currentDay) / DAY_IN_MILLISECONDS);
+}
+
+export function getSubscriptionReminderStage(
+  expiryDate: Date,
+  now: Date,
+): { stage: SubscriptionReminderStage; daysUntilExpiry: number } | null {
+  const daysUntilExpiry = getUtcCalendarDaysUntilExpiry(expiryDate, now);
+  if (RENEWAL_REMINDER_DAYS.includes(daysUntilExpiry as (typeof RENEWAL_REMINDER_DAYS)[number])) {
+    return { stage: `DAYS_${daysUntilExpiry}`, daysUntilExpiry };
+  }
+
+  const suspensionAt = expiryDate.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * DAY_IN_MILLISECONDS;
+  const timeUntilSuspension = suspensionAt - now.getTime();
+  if (now.getTime() >= expiryDate.getTime() && timeUntilSuspension > 0 && timeUntilSuspension <= DAY_IN_MILLISECONDS) {
+    return { stage: 'GRACE_24_HOURS', daysUntilExpiry };
+  }
+  return null;
+}
+
+export function getDaysUntilSubscriptionSuspension(expiryDate: Date, now: Date): number {
+  const suspensionAt = expiryDate.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * DAY_IN_MILLISECONDS;
+  return Math.max(0, Math.ceil((suspensionAt - now.getTime()) / DAY_IN_MILLISECONDS));
+}
+
+export function isSubscriptionPastGracePeriod(expiryDate: Date, now: Date): boolean {
+  return expiryDate.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * DAY_IN_MILLISECONDS <= now.getTime();
+}
 
 export interface SubscriptionQuoteInput {
   intent: SubscriptionBillingIntent;
