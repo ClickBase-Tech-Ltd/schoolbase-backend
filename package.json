@@ -34,6 +34,7 @@
     "@adiwajshing/keyed-db": "^0.2.4",
     "@prisma/client": "^6.19.3",
     "@schoolbase/database": "file:../packages/database",
+    "@sparticuz/chromium": "^133.0.0",
     "@types/archiver": "^8.0.0",
     "@types/node-cache": "^4.2.5",
     "@types/ws": "^8.18.1",

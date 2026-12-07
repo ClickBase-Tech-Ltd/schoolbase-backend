@@ -660,12 +660,18 @@ class PDFReportCardService {
 
   private static async renderHtmlToPdf(html: string): Promise<Uint8Array> {
     const puppeteer = await import('puppeteer-core');
-    const executablePath = this.resolveChromeExecutable();
+    let executablePath = this.resolveChromeExecutable();
+    let launchArgs = ['--no-sandbox', '--disable-setuid-sandbox'];
+    if (!executablePath) {
+      const chromium = (await import('@sparticuz/chromium')).default;
+      executablePath = await chromium.executablePath();
+      launchArgs = chromium.args;
+    }
 
     const browser = await puppeteer.launch({
       headless: true,
       executablePath,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      args: launchArgs,
     });
 
     try {
@@ -700,7 +706,7 @@ class PDFReportCardService {
     }
   }
 
-  private static resolveChromeExecutable(): string {
+  private static resolveChromeExecutable(): string | null {
     const candidates = [
       process.env.CHROME_PATH,
       process.env.CHROME_EXECUTABLE_PATH,
@@ -723,7 +729,7 @@ class PDFReportCardService {
       }
     }
 
-    throw new Error('Chrome executable not found. Set CHROME_PATH or PUPPETEER_EXECUTABLE_PATH to the Chrome binary.');
+    return null;
   }
 
   /**
