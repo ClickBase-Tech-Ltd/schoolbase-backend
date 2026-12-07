@@ -223,6 +223,90 @@ function sendSupportEmailNotification(label: string, send: () => Promise<unknown
   });
 }
 
+function streamSupportUpdates(
+  req: ChatRequest,
+  res: Response,
+  scope: Record<string, unknown>,
+  label: string,
+) {
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  res.write('retry: 3000\n: connected\n\n');
+
+  let closed = false;
+  let timer: NodeJS.Timeout | undefined;
+  let cursor = new Date();
+  res.on('close', () => {
+    closed = true;
+    if (timer) clearTimeout(timer);
+  });
+
+  const poll = async () => {
+    if (closed) return;
+    const highWatermark = new Date();
+    try {
+      const changed = await prisma.supportRequest.findFirst({
+        where: { ...scope, updatedAt: { gt: cursor, lte: highWatermark } },
+        orderBy: { updatedAt: 'desc' },
+        select: { id: true, updatedAt: true },
+      });
+      if (closed) return;
+      if (changed) {
+        res.write(`event: support-update\ndata: ${JSON.stringify({ conversationId: changed.id, updatedAt: changed.updatedAt })}\n\n`);
+      } else {
+        res.write(': keep-alive\n\n');
+      }
+      cursor = highWatermark;
+      timer = setTimeout(poll, 2500);
+    } catch (error) {
+      console.error(`[support-chat] ${label} event stream failed:`, error);
+      if (!res.writableEnded) res.end();
+    }
+  };
+
+  timer = setTimeout(poll, 1000);
+}
+
+router.get('/events', authenticate, async (req: ChatRequest, res) => {
+  try {
+    const scope = await conversationScope(req.supportActor!);
+    streamSupportUpdates(req, res, scope, 'customer');
+  } catch (error) {
+    console.error('[support-chat] customer event stream setup failed:', error);
+    res.status(500).json({ error: 'Unable to start live support updates.' });
+  }
+});
+
+router.get('/identity', authenticate, async (req: ChatRequest, res) => {
+  const actor = req.supportActor!;
+  if (actor.role === 'PLATFORM_ADMIN' || !['SCHOOL_ADMIN', 'BURSAR', 'TEACHER', 'PARENT'].includes(actor.role)) {
+    return res.status(403).json({ error: 'This account cannot start a school support conversation.' });
+  }
+  try {
+    const school = await prisma.school.findUnique({
+      where: { id: actor.schoolId },
+      select: { name: true },
+    });
+    if (!school) return res.status(403).json({ error: 'School account not found.' });
+    if (isParentActor(actor) && !(await allowedGuardianIds(actor)).length) {
+      return res.status(403).json({ error: 'Parent account is not linked to this school.' });
+    }
+    res.json({
+      name: actor.name || 'School user',
+      email: actor.email || null,
+      role: actor.role,
+      schoolName: school.name,
+    });
+  } catch (error) {
+    console.error('[support-chat] customer identity lookup failed:', error);
+    res.status(500).json({ error: 'Unable to load support account details.' });
+  }
+});
+
 router.get('/conversations', authenticate, async (req: ChatRequest, res) => {
   try {
     const actor = req.supportActor!;
@@ -441,6 +525,10 @@ router.get('/attachments/:id', authenticate, async (req: ChatRequest, res) => st
 
 const platform = Router();
 platform.use(authenticatePlatformAdmin);
+
+platform.get('/events', (req: ChatRequest, res) => {
+  streamSupportUpdates(req, res, {}, 'platform');
+});
 
 platform.get('/conversations', async (req: ChatRequest, res) => {
   try {
