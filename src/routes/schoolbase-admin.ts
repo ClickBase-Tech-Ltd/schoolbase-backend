@@ -3053,10 +3053,6 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
         admissionsCapabilityEnabled: true,
         admissionsEnabled: true,
         tuitionFinancingParticipationEnabled: true,
-        enabledPhases: {
-          select: { phase: true },
-          orderBy: { phase: 'asc' },
-        },
         archivedAt: true,
         archivedBy: true,
         archiveReason: true,
@@ -3084,14 +3080,22 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'School not found.' });
     }
 
-    const [assessmentWorkflow, resultWorkflowSummary, publishedResultRecordCount] = await Promise.all([
+    const [phaseGroups, assessmentWorkflow, resultWorkflowSummary, publishedResultRecordCount] = await Promise.all([
+      prisma.class.groupBy({
+        by: ['phase'],
+        where: { schoolId },
+      }),
       prisma.assessment.groupBy({
         by: ['status'],
         where: { schoolId },
         _count: { _all: true },
       }),
       prisma.result.aggregate({
-        where: { deletedAt: null, assessment: { is: { schoolId } } },
+        where: {
+          deletedAt: null,
+          publishedAt: { not: null },
+          assessment: { is: { schoolId } },
+        },
         _count: { _all: true },
         _max: { publishedAt: true },
       }),
@@ -3118,7 +3122,7 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
 
     res.json({
       ...school,
-      enabledPhases: school.enabledPhases.map(({ phase }) => phase),
+      phasesInUse: phaseGroups.map(({ phase }) => phase).sort(),
       academicWorkflow: {
         assessmentCount: school._count.assessments,
         resultRecordCount: resultWorkflowSummary._count._all,
