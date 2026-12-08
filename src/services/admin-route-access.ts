@@ -2,6 +2,7 @@ export type AdminRouteAccess =
   | 'PUBLIC'
   | 'SIGNED_TOKEN'
   | 'AUTHENTICATED_SCHOOL'
+  | 'SCHOOL_LOGO'
   | 'SCHOOL_ADMIN'
   | 'ACCOUNTING'
   | 'PLATFORM_ADMIN';
@@ -21,6 +22,7 @@ export function adminRouteAccess(path: string, method: string): AdminRouteAccess
 
   if (PUBLIC_ADMIN_ROUTES.has(`${normalizedMethod} ${normalizedPath}`)) return 'PUBLIC';
   if (normalizedPath === '/impersonate' && normalizedMethod === 'POST') return 'SIGNED_TOKEN';
+  if (normalizedPath === '/school-logo' || normalizedPath.startsWith('/school-logo/')) return 'SCHOOL_LOGO';
   if ([...SHARED_ASSET_ROUTES].some((route) => normalizedPath === route || normalizedPath.startsWith(`${route}/`))) {
     return 'AUTHENTICATED_SCHOOL';
   }
@@ -42,6 +44,9 @@ export function adminRouteAccess(path: string, method: string): AdminRouteAccess
 export function isAdminRouteAllowed(access: AdminRouteAccess, role?: string | null): boolean {
   if (access === 'PUBLIC' || access === 'SIGNED_TOKEN') return true;
   if (!role) return false;
+  if (access === 'SCHOOL_LOGO') {
+    return ['SCHOOL_ADMIN', 'BURSAR', 'TEACHER', 'PARENT', 'STUDENT', 'PLATFORM_ADMIN'].includes(role);
+  }
   if (access === 'AUTHENTICATED_SCHOOL') {
     return ['SCHOOL_ADMIN', 'BURSAR', 'TEACHER', 'PARENT', 'STUDENT'].includes(role);
   }

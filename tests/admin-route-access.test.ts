@@ -19,7 +19,8 @@ assert.equal(adminRouteAccess('/staff-attendance', 'GET'), 'SCHOOL_ADMIN');
 assert.equal(adminRouteAccess('/staff-attendance/policy', 'PUT'), 'SCHOOL_ADMIN');
 assert.equal(adminRouteAccess('/staff-attendance/attendance-1/events', 'GET'), 'SCHOOL_ADMIN');
 assert.equal(adminRouteAccess('/platform/overview', 'GET'), 'PLATFORM_ADMIN');
-assert.equal(adminRouteAccess('/school-logo/school-1', 'GET'), 'AUTHENTICATED_SCHOOL');
+assert.equal(adminRouteAccess('/school-logo/school-1', 'GET'), 'SCHOOL_LOGO');
+assert.equal(adminRouteAccess('/school-stamp/school-1', 'GET'), 'AUTHENTICATED_SCHOOL');
 assert.equal(adminRouteAccess('/verify', 'POST'), 'PUBLIC');
 assert.equal(adminRouteAccess('/impersonate', 'POST'), 'SIGNED_TOKEN');
 
@@ -38,5 +39,9 @@ assert.equal(isAdminRouteAllowed('PLATFORM_ADMIN', 'PLATFORM_ADMIN'), true);
 assert.equal(isAdminRouteAllowed('PLATFORM_ADMIN', 'SCHOOL_ADMIN'), false);
 assert.equal(isAdminRouteAllowed('AUTHENTICATED_SCHOOL', 'TEACHER'), true);
 assert.equal(isAdminRouteAllowed('AUTHENTICATED_SCHOOL', undefined), false);
+assert.equal(isAdminRouteAllowed('SCHOOL_LOGO', 'PLATFORM_ADMIN'), true);
+assert.equal(isAdminRouteAllowed('SCHOOL_LOGO', 'SCHOOL_ADMIN'), true);
+assert.equal(isAdminRouteAllowed('SCHOOL_LOGO', undefined), false);
+assert.equal(isAdminRouteAllowed('AUTHENTICATED_SCHOOL', 'PLATFORM_ADMIN'), false);
 
 console.log('Admin route access tests passed');

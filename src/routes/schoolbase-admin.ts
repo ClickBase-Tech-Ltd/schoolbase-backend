@@ -2756,8 +2756,9 @@ router.get('/school-insights', async (req: Request, res: Response) => {
       admissionsEnabledCount,
       financingEnabledCount,
       phaseCounts,
-      workflowByStatus,
-      workflowSummary,
+      assessmentWorkflowByStatus,
+      resultWorkflowSummary,
+      publishedResultCount,
       schools,
     ] = await Promise.all([
       prisma.school.count({ where }),
@@ -2781,18 +2782,22 @@ router.get('/school-insights', async (req: Request, res: Response) => {
         where: { school: { is: where } },
         _count: { _all: true },
       }),
-      prisma.resultSheet.groupBy({
+      prisma.assessment.groupBy({
         by: ['status'],
         where: { school: { is: where } },
         _count: { _all: true },
-        _avg: { completionPercentage: true },
+      }),
+      prisma.result.aggregate({
+        where: { deletedAt: null, assessment: { is: { school: { is: where } } } },
+        _count: { _all: true },
         _max: { publishedAt: true },
       }),
-      prisma.resultSheet.aggregate({
-        where: { school: { is: where } },
-        _count: { _all: true },
-        _avg: { completionPercentage: true },
-        _max: { publishedAt: true },
+      prisma.result.count({
+        where: {
+          deletedAt: null,
+          publishedAt: { not: null },
+          assessment: { is: { school: { is: where } } },
+        },
       }),
       prisma.school.findMany({
         where,
@@ -2831,14 +2836,34 @@ router.get('/school-insights', async (req: Request, res: Response) => {
     ]);
 
     const schoolIds = schools.map((school) => school.id);
-    const [pageWorkflow, pageActivePupils, pageStaffCounts] = schoolIds.length
+    const [pageAssessmentStatuses, pageAssessments, pageResults, pagePublishedResults, pageActivePupils, pageStaffCounts] = schoolIds.length
       ? await Promise.all([
-          prisma.resultSheet.groupBy({
+          prisma.assessment.groupBy({
             by: ['schoolId', 'status'],
             where: { schoolId: { in: schoolIds } },
             _count: { _all: true },
-            _avg: { completionPercentage: true },
+          }),
+          prisma.assessment.findMany({
+            where: { schoolId: { in: schoolIds } },
+            select: { id: true, schoolId: true, status: true },
+          }),
+          prisma.result.groupBy({
+            by: ['assessmentId'],
+            where: {
+              deletedAt: null,
+              assessment: { is: { schoolId: { in: schoolIds } } },
+            },
+            _count: { _all: true },
             _max: { publishedAt: true },
+          }),
+          prisma.result.groupBy({
+            by: ['assessmentId'],
+            where: {
+              deletedAt: null,
+              publishedAt: { not: null },
+              assessment: { is: { schoolId: { in: schoolIds } } },
+            },
+            _count: { _all: true },
           }),
           prisma.pupil.groupBy({
             by: ['schoolId'],
@@ -2855,10 +2880,57 @@ router.get('/school-insights', async (req: Request, res: Response) => {
             _count: { _all: true },
           }),
         ])
-      : [[], [], []];
-    const workflowBySchool = new Map<string, typeof pageWorkflow>();
-    for (const metric of pageWorkflow) {
-      workflowBySchool.set(metric.schoolId, [...(workflowBySchool.get(metric.schoolId) || []), metric]);
+      : [[], [], [], [], [], []];
+    type SchoolAssessmentMetric = {
+      status: string;
+      count: number;
+      resultCount: number;
+      publishedResultCount: number;
+      latestPublishedAt: Date | null;
+    };
+    const workflowBySchool = new Map<string, Map<string, SchoolAssessmentMetric>>();
+    for (const metric of pageAssessmentStatuses) {
+      const byStatus = workflowBySchool.get(metric.schoolId) || new Map<string, SchoolAssessmentMetric>();
+      byStatus.set(metric.status, {
+        status: metric.status,
+        count: metric._count._all,
+        resultCount: 0,
+        publishedResultCount: 0,
+        latestPublishedAt: null,
+      });
+      workflowBySchool.set(metric.schoolId, byStatus);
+    }
+    const assessmentById = new Map(pageAssessments.map((assessment) => [assessment.id, assessment]));
+    const resultMetricsByAssessment = new Map(pageResults.map((metric) => [metric.assessmentId, metric]));
+    const publishedResultsByAssessment = new Map(pagePublishedResults.map((metric) => [metric.assessmentId, metric._count._all]));
+    for (const assessment of pageAssessments) {
+      const resultMetric = resultMetricsByAssessment.get(assessment.id);
+      if (!resultMetric) continue;
+      const metric = workflowBySchool.get(assessment.schoolId)?.get(assessment.status);
+      if (!metric) continue;
+      metric.resultCount += resultMetric._count._all;
+      metric.publishedResultCount += publishedResultsByAssessment.get(assessment.id) || 0;
+      const latestPublishedAt = resultMetric._max.publishedAt;
+      if (latestPublishedAt && (!metric.latestPublishedAt || latestPublishedAt > metric.latestPublishedAt)) {
+        metric.latestPublishedAt = latestPublishedAt;
+      }
+    }
+    const resultMetricsBySchool = new Map<string, { resultCount: number; publishedResultCount: number; latestPublishedAt: Date | null }>();
+    for (const [assessmentId, resultMetric] of resultMetricsByAssessment) {
+      const assessment = assessmentById.get(assessmentId);
+      if (!assessment) continue;
+      const totals = resultMetricsBySchool.get(assessment.schoolId) || {
+        resultCount: 0,
+        publishedResultCount: 0,
+        latestPublishedAt: null,
+      };
+      totals.resultCount += resultMetric._count._all;
+      totals.publishedResultCount += publishedResultsByAssessment.get(assessmentId) || 0;
+      const latestPublishedAt = resultMetric._max.publishedAt;
+      if (latestPublishedAt && (!totals.latestPublishedAt || latestPublishedAt > totals.latestPublishedAt)) {
+        totals.latestPublishedAt = latestPublishedAt;
+      }
+      resultMetricsBySchool.set(assessment.schoolId, totals);
     }
     const activePupilsBySchool = new Map(pageActivePupils.map((entry) => [entry.schoolId, entry._count._all]));
     const staffBySchool = new Map<string, { teachers: number; bursars: number; staff: number; schoolAdmins: number }>();
@@ -2883,17 +2955,16 @@ router.get('/school-insights', async (req: Request, res: Response) => {
           assessments: school._count.assessments,
           academicYears: school._count.academicYears,
           resultSheets: school._count.resultSheets,
+          resultRecords: resultMetricsBySchool.get(school.id)?.resultCount || 0,
+          publishedResultRecords: resultMetricsBySchool.get(school.id)?.publishedResultCount || 0,
           activePupils: activePupilsBySchool.get(school.id) || 0,
           ...(staffBySchool.get(school.id) || { teachers: 0, bursars: 0, staff: 0, schoolAdmins: 0 }),
         },
-        resultSheets: school._count.resultSheets,
+        assessmentCount: school._count.assessments,
+        resultRecordCount: resultMetricsBySchool.get(school.id)?.resultCount || 0,
+        publishedResultRecordCount: resultMetricsBySchool.get(school.id)?.publishedResultCount || 0,
         enabledPhases: school.enabledPhases.map(({ phase }) => phase),
-        resultWorkflow: (workflowBySchool.get(school.id) || []).map((metric) => ({
-          status: metric.status,
-          count: metric._count._all,
-          averageCompletion: metric._avg.completionPercentage,
-          latestPublishedAt: metric._max.publishedAt,
-        })),
+        assessmentWorkflow: [...(workflowBySchool.get(school.id)?.values() || [])],
       })),
       summary: {
         schoolCount: total,
@@ -2917,15 +2988,14 @@ router.get('/school-insights', async (req: Request, res: Response) => {
           financingEnabled: financingEnabledCount,
         },
         phaseCounts: phaseCounts.map((entry) => ({ phase: entry.phase, count: entry._count._all })),
-        resultWorkflow: {
-          sheetCount: workflowSummary._count._all,
-          averageCompletion: workflowSummary._avg.completionPercentage,
-          latestPublishedAt: workflowSummary._max.publishedAt,
-          statuses: workflowByStatus.map((entry) => ({
+        academicWorkflow: {
+          assessmentCount,
+          resultRecordCount: resultWorkflowSummary._count._all,
+          publishedResultRecordCount: publishedResultCount,
+          latestPublishedAt: resultWorkflowSummary._max.publishedAt,
+          statuses: assessmentWorkflowByStatus.map((entry) => ({
             status: entry.status,
             count: entry._count._all,
-            averageCompletion: entry._avg.completionPercentage,
-            latestPublishedAt: entry._max.publishedAt,
           })),
         },
       },
@@ -3004,18 +3074,19 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
       return res.status(404).json({ message: 'School not found.' });
     }
 
-    const [resultWorkflow, workflowSummary] = await Promise.all([
-      prisma.resultSheet.groupBy({
+    const [assessmentWorkflow, resultWorkflowSummary, publishedResultRecordCount] = await Promise.all([
+      prisma.assessment.groupBy({
         by: ['status'],
         where: { schoolId },
         _count: { _all: true },
-        _avg: { completionPercentage: true },
+      }),
+      prisma.result.aggregate({
+        where: { deletedAt: null, assessment: { is: { schoolId } } },
+        _count: { _all: true },
         _max: { publishedAt: true },
       }),
-      prisma.resultSheet.aggregate({
-        where: { schoolId },
-        _avg: { completionPercentage: true },
-        _max: { publishedAt: true },
+      prisma.result.count({
+        where: { deletedAt: null, publishedAt: { not: null }, assessment: { is: { schoolId } } },
       }),
     ]);
 
@@ -3039,15 +3110,13 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
       ...school,
       enabledPhases: school.enabledPhases.map(({ phase }) => phase),
       academicWorkflow: {
-        resultSheetCount: school._count.resultSheets,
         assessmentCount: school._count.assessments,
-        averageCompletion: workflowSummary._avg.completionPercentage,
-        latestPublishedAt: workflowSummary._max.publishedAt,
-        statuses: resultWorkflow.map((entry) => ({
+        resultRecordCount: resultWorkflowSummary._count._all,
+        publishedResultRecordCount,
+        latestPublishedAt: resultWorkflowSummary._max.publishedAt,
+        statuses: assessmentWorkflow.map((entry) => ({
           status: entry.status,
           count: entry._count._all,
-          averageCompletion: entry._avg.completionPercentage,
-          latestPublishedAt: entry._max.publishedAt,
         })),
       },
       isVerified,
