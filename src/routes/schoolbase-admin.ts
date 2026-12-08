@@ -1,6 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient, SchoolStatus } from '@prisma/client';
 import { jwtVerify, SignJWT } from 'jose';
 import axios from 'axios';
 import multer from 'multer';
@@ -2702,6 +2702,246 @@ router.get('/schools', async (req: Request, res: Response) => {
   }
 });
 
+// GET /schoolbase-admin/api/school-insights - Aggregate school configuration and results workflow
+router.get('/school-insights', async (req: Request, res: Response) => {
+  const session = await requirePlatformAdminSession(req, res);
+  if (!session) return;
+
+  try {
+    const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '25'), 10) || 25));
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+    const country = typeof req.query.country === 'string' ? req.query.country.trim().toUpperCase() : '';
+    const requestedStatus = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const validStatuses: SchoolStatus[] = ['PENDING', 'TRIAL', 'ACTIVE', 'SUSPENDED', 'CANCELLED'];
+
+    if (country && country !== 'ALL' && !/^[A-Z]{2}$/.test(country)) {
+      return res.status(400).json({ message: 'Country must be a two-letter country code.' });
+    }
+    if (requestedStatus && requestedStatus !== 'ALL' && !validStatuses.includes(requestedStatus as SchoolStatus)) {
+      return res.status(400).json({ message: 'Invalid school status filter.' });
+    }
+
+    const where: Prisma.SchoolWhereInput = {
+      archivedAt: null,
+      ...(country && country !== 'ALL' ? { country } : {}),
+      ...(requestedStatus && requestedStatus !== 'ALL' ? { status: requestedStatus as SchoolStatus } : {}),
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search } },
+              { slug: { contains: search } },
+              { city: { contains: search } },
+            ],
+          }
+        : {}),
+    };
+    const skip = (page - 1) * limit;
+
+    const [
+      total,
+      pupilCount,
+      activePupilCount,
+      classCount,
+      subjectCount,
+      guardianCount,
+      assessmentCount,
+      academicYearCount,
+      teacherCount,
+      bursarCount,
+      staffCount,
+      schoolAdminCount,
+      websiteEnabledCount,
+      admissionsAvailableCount,
+      admissionsEnabledCount,
+      financingEnabledCount,
+      phaseCounts,
+      workflowByStatus,
+      workflowSummary,
+      schools,
+    ] = await Promise.all([
+      prisma.school.count({ where }),
+      prisma.pupil.count({ where: { school: { is: where } } }),
+      prisma.pupil.count({ where: { school: { is: where }, isActive: true } }),
+      prisma.class.count({ where: { school: { is: where } } }),
+      prisma.subject.count({ where: { school: { is: where } } }),
+      prisma.guardian.count({ where: { school: { is: where } } }),
+      prisma.assessment.count({ where: { school: { is: where } } }),
+      prisma.academicYear.count({ where: { school: { is: where } } }),
+      prisma.user.count({ where: { school: { is: where }, role: 'TEACHER', isActive: true } }),
+      prisma.user.count({ where: { school: { is: where }, role: 'BURSAR', isActive: true } }),
+      prisma.user.count({ where: { school: { is: where }, role: 'STAFF', isActive: true } }),
+      prisma.user.count({ where: { school: { is: where }, role: 'SCHOOL_ADMIN', isActive: true } }),
+      prisma.school.count({ where: { ...where, websiteEnabled: true } }),
+      prisma.school.count({ where: { ...where, admissionsCapabilityEnabled: true } }),
+      prisma.school.count({ where: { ...where, admissionsEnabled: true } }),
+      prisma.school.count({ where: { ...where, tuitionFinancingParticipationEnabled: true } }),
+      prisma.schoolOnPhase.groupBy({
+        by: ['phase'],
+        where: { school: { is: where } },
+        _count: { _all: true },
+      }),
+      prisma.resultSheet.groupBy({
+        by: ['status'],
+        where: { school: { is: where } },
+        _count: { _all: true },
+        _avg: { completionPercentage: true },
+        _max: { publishedAt: true },
+      }),
+      prisma.resultSheet.aggregate({
+        where: { school: { is: where } },
+        _count: { _all: true },
+        _avg: { completionPercentage: true },
+        _max: { publishedAt: true },
+      }),
+      prisma.school.findMany({
+        where,
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          name: true,
+          logoUrl: true,
+          country: true,
+          plan: true,
+          status: true,
+          currency: true,
+          timezone: true,
+          termCount: true,
+          websiteEnabled: true,
+          showPositions: true,
+          admissionsCapabilityEnabled: true,
+          admissionsEnabled: true,
+          tuitionFinancingParticipationEnabled: true,
+          enabledPhases: { select: { phase: true }, orderBy: { phase: 'asc' } },
+          _count: {
+            select: {
+              pupils: true,
+              classes: true,
+              subjects: true,
+              guardians: true,
+              assessments: true,
+              academicYears: true,
+              resultSheets: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    const schoolIds = schools.map((school) => school.id);
+    const [pageWorkflow, pageActivePupils, pageStaffCounts] = schoolIds.length
+      ? await Promise.all([
+          prisma.resultSheet.groupBy({
+            by: ['schoolId', 'status'],
+            where: { schoolId: { in: schoolIds } },
+            _count: { _all: true },
+            _avg: { completionPercentage: true },
+            _max: { publishedAt: true },
+          }),
+          prisma.pupil.groupBy({
+            by: ['schoolId'],
+            where: { schoolId: { in: schoolIds }, isActive: true },
+            _count: { _all: true },
+          }),
+          prisma.user.groupBy({
+            by: ['schoolId', 'role'],
+            where: {
+              schoolId: { in: schoolIds },
+              isActive: true,
+              role: { in: ['TEACHER', 'BURSAR', 'STAFF', 'SCHOOL_ADMIN'] },
+            },
+            _count: { _all: true },
+          }),
+        ])
+      : [[], [], []];
+    const workflowBySchool = new Map<string, typeof pageWorkflow>();
+    for (const metric of pageWorkflow) {
+      workflowBySchool.set(metric.schoolId, [...(workflowBySchool.get(metric.schoolId) || []), metric]);
+    }
+    const activePupilsBySchool = new Map(pageActivePupils.map((entry) => [entry.schoolId, entry._count._all]));
+    const staffBySchool = new Map<string, { teachers: number; bursars: number; staff: number; schoolAdmins: number }>();
+    for (const entry of pageStaffCounts) {
+      if (!entry.schoolId) continue;
+      const counts = staffBySchool.get(entry.schoolId) || { teachers: 0, bursars: 0, staff: 0, schoolAdmins: 0 };
+      if (entry.role === 'TEACHER') counts.teachers = entry._count._all;
+      if (entry.role === 'BURSAR') counts.bursars = entry._count._all;
+      if (entry.role === 'STAFF') counts.staff = entry._count._all;
+      if (entry.role === 'SCHOOL_ADMIN') counts.schoolAdmins = entry._count._all;
+      staffBySchool.set(entry.schoolId, counts);
+    }
+
+    res.json({
+      schools: schools.map((school) => ({
+        ...school,
+        schoolCounts: {
+          pupils: school._count.pupils,
+          classes: school._count.classes,
+          subjects: school._count.subjects,
+          guardians: school._count.guardians,
+          assessments: school._count.assessments,
+          academicYears: school._count.academicYears,
+          resultSheets: school._count.resultSheets,
+          activePupils: activePupilsBySchool.get(school.id) || 0,
+          ...(staffBySchool.get(school.id) || { teachers: 0, bursars: 0, staff: 0, schoolAdmins: 0 }),
+        },
+        resultSheets: school._count.resultSheets,
+        enabledPhases: school.enabledPhases.map(({ phase }) => phase),
+        resultWorkflow: (workflowBySchool.get(school.id) || []).map((metric) => ({
+          status: metric.status,
+          count: metric._count._all,
+          averageCompletion: metric._avg.completionPercentage,
+          latestPublishedAt: metric._max.publishedAt,
+        })),
+      })),
+      summary: {
+        schoolCount: total,
+        schoolCommunity: {
+          pupils: pupilCount,
+          activePupils: activePupilCount,
+          teachers: teacherCount,
+          bursars: bursarCount,
+          staff: staffCount,
+          schoolAdmins: schoolAdminCount,
+          classes: classCount,
+          subjects: subjectCount,
+          guardians: guardianCount,
+          assessments: assessmentCount,
+          academicYears: academicYearCount,
+        },
+        configuration: {
+          websiteEnabled: websiteEnabledCount,
+          admissionsAvailable: admissionsAvailableCount,
+          admissionsEnabled: admissionsEnabledCount,
+          financingEnabled: financingEnabledCount,
+        },
+        phaseCounts: phaseCounts.map((entry) => ({ phase: entry.phase, count: entry._count._all })),
+        resultWorkflow: {
+          sheetCount: workflowSummary._count._all,
+          averageCompletion: workflowSummary._avg.completionPercentage,
+          latestPublishedAt: workflowSummary._max.publishedAt,
+          statuses: workflowByStatus.map((entry) => ({
+            status: entry.status,
+            count: entry._count._all,
+            averageCompletion: entry._avg.completionPercentage,
+            latestPublishedAt: entry._max.publishedAt,
+          })),
+        },
+      },
+      pagination: {
+        page,
+        limit,
+        total,
+        pages: Math.ceil(total / limit),
+      },
+    });
+  } catch (error) {
+    console.error('Error fetching school insights:', error);
+    res.status(500).json({ message: (error as Error).message || 'Failed to fetch school insights' });
+  }
+});
+
 // GET /schoolbase-admin/api/schools/:schoolId - Get single school detail
 router.get('/schools/:schoolId', async (req: Request, res: Response) => {
   const session = await requirePlatformAdminSession(req, res);
@@ -2722,8 +2962,21 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
         phone: true,
         tagline: true,
         address: true,
+        city: true,
         plan: true,
         status: true,
+        currency: true,
+        timezone: true,
+        termCount: true,
+        websiteEnabled: true,
+        showPositions: true,
+        admissionsCapabilityEnabled: true,
+        admissionsEnabled: true,
+        tuitionFinancingParticipationEnabled: true,
+        enabledPhases: {
+          select: { phase: true },
+          orderBy: { phase: 'asc' },
+        },
         archivedAt: true,
         archivedBy: true,
         archiveReason: true,
@@ -2734,6 +2987,12 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
         principalComment: true,
         stampUrl: true,
         principalSignatureUrl: true,
+        _count: {
+          select: {
+            resultSheets: true,
+            assessments: true,
+          },
+        },
         users: {
           where: { role: 'SCHOOL_ADMIN' },
           select: { email: true }
@@ -2744,6 +3003,21 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
     if (!school) {
       return res.status(404).json({ message: 'School not found.' });
     }
+
+    const [resultWorkflow, workflowSummary] = await Promise.all([
+      prisma.resultSheet.groupBy({
+        by: ['status'],
+        where: { schoolId },
+        _count: { _all: true },
+        _avg: { completionPercentage: true },
+        _max: { publishedAt: true },
+      }),
+      prisma.resultSheet.aggregate({
+        where: { schoolId },
+        _avg: { completionPercentage: true },
+        _max: { publishedAt: true },
+      }),
+    ]);
 
     const adminEmail = school.users[0]?.email;
     let isVerified = false;
@@ -2763,6 +3037,19 @@ router.get('/schools/:schoolId', async (req: Request, res: Response) => {
 
     res.json({
       ...school,
+      enabledPhases: school.enabledPhases.map(({ phase }) => phase),
+      academicWorkflow: {
+        resultSheetCount: school._count.resultSheets,
+        assessmentCount: school._count.assessments,
+        averageCompletion: workflowSummary._avg.completionPercentage,
+        latestPublishedAt: workflowSummary._max.publishedAt,
+        statuses: resultWorkflow.map((entry) => ({
+          status: entry.status,
+          count: entry._count._all,
+          averageCompletion: entry._avg.completionPercentage,
+          latestPublishedAt: entry._max.publishedAt,
+        })),
+      },
       isVerified,
     });
   } catch (error) {

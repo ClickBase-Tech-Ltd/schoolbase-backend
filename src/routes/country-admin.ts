@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Prisma, PrismaClient, type SupportStatus } from '@prisma/client';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { jwtVerify } from 'jose';
 import { getSessionSecret } from '../services/security-config.js';
 import { buildSchoolSetupStatus } from '../services/onboarding.js';
@@ -8,9 +8,11 @@ import { billingMarkets, type BillingMarketCode } from '../services/billing-mark
 import {
   sendCountryAdminInviteEmail,
   sendCountryCommunicationsNotificationEmail,
+  sendSubscriptionManualRenewalReminderEmail,
   sendSupportStatusUpdateNotification,
 } from '../services/email.js';
 import { chooseCountryRepresentative } from '../services/country-work-assignment.js';
+import { SUBSCRIPTION_GRACE_PERIOD_DAYS } from '../services/subscription-billing.js';
 
 const prisma = new PrismaClient();
 const countryAdmin = Router();
@@ -422,6 +424,352 @@ countryAdmin.get('/overview', async (req: CountryRepRequest, res: Response) => {
   } catch (error) {
     console.error('[country-admin] overview failed:', error);
     return res.status(500).json({ error: 'Unable to load the country dashboard.' });
+  }
+});
+
+countryAdmin.get('/renewals', async (req: CountryRepRequest, res: Response) => {
+  const representative = req.countryRepresentative!;
+  const page = Number.parseInt(String(req.query.page || '1'), 10);
+  const limit = Number.parseInt(String(req.query.limit || '25'), 10);
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+  const period = typeof req.query.period === 'string' ? req.query.period : 'NEEDS_ATTENTION';
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ error: 'Invalid page or page size.' });
+  }
+  if (!['NEEDS_ATTENTION', 'EXPIRED', 'NEXT_30_DAYS', 'ALL'].includes(period)) {
+    return res.status(400).json({ error: 'Select a valid renewal period.' });
+  }
+
+  const now = new Date();
+  const soon = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+  const baseWhere: Prisma.SchoolWhereInput = {
+    ...schoolWhere(representative.countryCode),
+    plan: { in: ['STARTER', 'GROWTH', 'ENTERPRISE'] },
+    status: { in: ['ACTIVE', 'SUSPENDED'] },
+    subscriptionExpiresAt: { not: null },
+  };
+  const where: Prisma.SchoolWhereInput = {
+    ...baseWhere,
+    ...(period === 'NEEDS_ATTENTION' ? { subscriptionExpiresAt: { lte: soon } } : {}),
+    ...(period === 'EXPIRED' ? { subscriptionExpiresAt: { lt: now } } : {}),
+    ...(period === 'NEXT_30_DAYS' ? { subscriptionExpiresAt: { gte: now, lte: soon } } : {}),
+    ...(search ? {
+      OR: [
+        { name: { contains: search } },
+        { email: { contains: search } },
+        { phone: { contains: search } },
+      ],
+    } : {}),
+  };
+
+  try {
+    const [schools, total, expiredCount, upcomingCount] = await Promise.all([
+      prisma.school.findMany({
+        where,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          phone: true,
+          plan: true,
+          status: true,
+          subscriptionExpiresAt: true,
+          manualSubscriptionReminderCooldownUntil: true,
+          lastManualSubscriptionReminderAt: true,
+          lastManualSubscriptionReminderOutcome: true,
+        },
+        orderBy: [{ subscriptionExpiresAt: 'asc' }, { name: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.school.count({ where }),
+      prisma.school.count({
+        where: { ...baseWhere, subscriptionExpiresAt: { lt: now } },
+      }),
+      prisma.school.count({
+        where: { ...baseWhere, subscriptionExpiresAt: { gte: now, lte: soon } },
+      }),
+    ]);
+    const renewalSchools = schools.map((school) => {
+      if (!school.subscriptionExpiresAt) {
+        throw new Error(`Paid subscription expiry is missing for school ${school.id}.`);
+      }
+      return {
+        ...school,
+        daysUntilExpiry: Math.ceil((school.subscriptionExpiresAt.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)),
+        reminderCooldownActive: Boolean(
+          school.manualSubscriptionReminderCooldownUntil &&
+          school.manualSubscriptionReminderCooldownUntil > now
+        ),
+      };
+    });
+
+    return res.json({
+      schools: renewalSchools,
+      summary: { expired: expiredCount, expiringSoon: upcomingCount },
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+    });
+  } catch (error) {
+    console.error('[country-admin] renewals list failed:', error);
+    return res.status(500).json({ error: 'Unable to load subscription renewals.' });
+  }
+});
+
+countryAdmin.post('/renewals/:schoolId/reminder', async (req: CountryRepRequest, res: Response) => {
+  const representative = req.countryRepresentative!;
+  const schoolId = typeof req.params.schoolId === 'string' ? req.params.schoolId.trim() : '';
+  if (!schoolId) return res.status(400).json({ error: 'A valid school ID is required.' });
+
+  try {
+    const school = await prisma.school.findFirst({
+      where: { id: schoolId, ...schoolWhere(representative.countryCode) },
+      select: {
+        id: true,
+        name: true,
+        plan: true,
+        status: true,
+        subscriptionExpiresAt: true,
+        manualSubscriptionReminderCooldownUntil: true,
+        users: {
+          where: { role: 'SCHOOL_ADMIN', isActive: true },
+          select: { email: true, name: true },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!school) return res.status(404).json({ error: 'School not found in your assigned country.' });
+    if (
+      !['STARTER', 'GROWTH', 'ENTERPRISE'].includes(school.plan) ||
+      !school.subscriptionExpiresAt ||
+      !['ACTIVE', 'SUSPENDED'].includes(school.status)
+    ) {
+      return res.status(409).json({ error: 'This school does not have a paid subscription eligible for renewal reminders.' });
+    }
+
+    const now = new Date();
+    if (school.manualSubscriptionReminderCooldownUntil && school.manualSubscriptionReminderCooldownUntil > now) {
+      return res.status(429).json({
+        error: 'A renewal reminder was recently attempted. Please wait until the cooldown ends.',
+        retryAt: school.manualSubscriptionReminderCooldownUntil.toISOString(),
+      });
+    }
+
+    const recipients = [...new Map(
+      school.users
+        .filter((user) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email.trim()))
+        .map((user) => [user.email.trim().toLowerCase(), {
+          email: user.email.trim(),
+          name: user.name || 'School Administrator',
+        }]),
+    ).values()];
+    if (recipients.length === 0) {
+      await prisma.platformAuditLog.create({
+        data: {
+          userId: representative.userId,
+          schoolId: school.id,
+          event: 'SCHOOL_SUBSCRIPTION_MANUAL_REMINDER',
+          category: 'SUBSCRIPTION',
+          action: 'SEND_MANUAL_REMINDER',
+          outcome: 'FAILURE',
+          resourceType: 'SCHOOL',
+          resourceId: school.id,
+          summary: `Could not send renewal reminder to ${school.name}`,
+          actorRole: 'COUNTRY_REP',
+          details: JSON.stringify({ countryCode: representative.countryCode, reason: 'No active school administrator has a valid email address.' }),
+        },
+      });
+      return res.status(409).json({ error: 'No active school administrator has a valid email address.' });
+    }
+
+    const requestId = randomUUID();
+    const stage = `COUNTRY_${requestId.replace(/-/g, '').slice(0, 20)}`;
+    const expiresAt = school.subscriptionExpiresAt;
+    const nextCooldownUntil = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const deliveryIds = recipients.map(() => randomUUID());
+    const audit = await prisma.$transaction(async (tx) => {
+      const claim = await tx.school.updateMany({
+        where: {
+          id: school.id,
+          country: representative.countryCode,
+          archivedAt: null,
+          status: school.status,
+          plan: school.plan,
+          subscriptionExpiresAt: expiresAt,
+          OR: [
+            { manualSubscriptionReminderCooldownUntil: null },
+            { manualSubscriptionReminderCooldownUntil: { lte: now } },
+          ],
+        },
+        data: {
+          manualSubscriptionReminderCooldownUntil: nextCooldownUntil,
+          lastManualSubscriptionReminderAt: now,
+          lastManualSubscriptionReminderOutcome: 'PENDING',
+        },
+      });
+      if (claim.count !== 1) return null;
+
+      const auditRecord = await tx.platformAuditLog.create({
+        data: {
+          userId: representative.userId,
+          schoolId: school.id,
+          event: 'SCHOOL_SUBSCRIPTION_MANUAL_REMINDER',
+          category: 'SUBSCRIPTION',
+          action: 'SEND_MANUAL_REMINDER',
+          outcome: 'PENDING',
+          resourceType: 'SCHOOL',
+          resourceId: school.id,
+          summary: `Manual renewal reminder requested for ${school.name}`,
+          actorRole: 'COUNTRY_REP',
+          requestId,
+          details: JSON.stringify({
+            countryCode: representative.countryCode,
+            subscriptionExpiresAt: expiresAt.toISOString(),
+            recipientCount: recipients.length,
+            cooldownUntil: nextCooldownUntil.toISOString(),
+          }),
+        },
+      });
+      await tx.subscriptionReminderDelivery.createMany({
+        data: recipients.map((recipient, index) => ({
+          id: deliveryIds[index],
+          schoolId: school.id,
+          subscriptionExpiresAt: expiresAt,
+          stage,
+          recipientEmail: recipient.email.trim().toLowerCase(),
+          status: 'PROCESSING',
+          claimedAt: now,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      });
+      return auditRecord;
+    });
+
+    if (!audit) {
+      const latestSchool = await prisma.school.findFirst({
+        where: { id: school.id, country: representative.countryCode },
+        select: { manualSubscriptionReminderCooldownUntil: true },
+      });
+      if (!latestSchool) return res.status(404).json({ error: 'School not found in your assigned country.' });
+      if (latestSchool.manualSubscriptionReminderCooldownUntil && latestSchool.manualSubscriptionReminderCooldownUntil > now) {
+        return res.status(429).json({
+          error: 'A renewal reminder was recently attempted. Please wait until the cooldown ends.',
+          retryAt: latestSchool.manualSubscriptionReminderCooldownUntil.toISOString(),
+        });
+      }
+      return res.status(409).json({ error: 'The school subscription changed. Refresh the renewals list and try again.' });
+    }
+
+    const expiryLabel = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(expiresAt);
+    const graceDeadline = new Date(expiresAt.getTime() + SUBSCRIPTION_GRACE_PERIOD_DAYS * 24 * 60 * 60 * 1000);
+    const graceDeadlineLabel = new Intl.DateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    }).format(graceDeadline);
+    const isInGracePeriod = school.status === 'ACTIVE' &&
+      now >= expiresAt &&
+      now < graceDeadline;
+    const gracePeriodHasEnded = now >= graceDeadline;
+    const failures: Array<{ email: string; error: string }> = [];
+    let sentCount = 0;
+
+    for (const [index, recipient] of recipients.entries()) {
+      let deliveryError: string | null = null;
+      try {
+        await sendSubscriptionManualRenewalReminderEmail(
+          recipient.email,
+          school.name,
+          recipient.name,
+          school.plan,
+          expiryLabel,
+          graceDeadlineLabel,
+          school.status as 'ACTIVE' | 'SUSPENDED',
+          isInGracePeriod,
+          gracePeriodHasEnded,
+        );
+      } catch (error) {
+        deliveryError = error instanceof Error ? error.message : String(error);
+      }
+
+      if (deliveryError) {
+        failures.push({ email: recipient.email, error: deliveryError.slice(0, 500) });
+        await prisma.subscriptionReminderDelivery.update({
+          where: { id: deliveryIds[index] },
+          data: { status: 'FAILED', claimedAt: new Date(), lastError: deliveryError.slice(0, 4000) },
+        });
+      } else {
+        await prisma.subscriptionReminderDelivery.update({
+          where: { id: deliveryIds[index] },
+          data: { status: 'SENT', sentAt: new Date(), lastError: null },
+        });
+        sentCount++;
+      }
+    }
+
+    const outcome = failures.length === 0 ? 'SUCCESS' : sentCount > 0 ? 'PARTIAL_FAILURE' : 'FAILURE';
+    const auditDetails = JSON.stringify({
+      countryCode: representative.countryCode,
+      subscriptionExpiresAt: expiresAt.toISOString(),
+      recipientCount: recipients.length,
+      sentCount,
+      failedCount: failures.length,
+      cooldownUntil: nextCooldownUntil.toISOString(),
+    });
+    await prisma.$transaction(async (tx) => {
+      await tx.school.update({
+        where: { id: school.id },
+        data: { lastManualSubscriptionReminderOutcome: outcome },
+      });
+      await tx.platformAuditLog.update({
+        where: { id: audit.id },
+        data: {
+          outcome,
+          summary: sentCount > 0
+            ? `Sent renewal reminder to ${school.name}`
+            : `Failed to send renewal reminder to ${school.name}`,
+          details: auditDetails,
+        },
+      });
+      if (sentCount > 0) {
+        const followUp = await tx.countrySchoolFollowUp.upsert({
+          where: { schoolId: school.id },
+          create: { schoolId: school.id, ownerUserId: representative.userId },
+          update: {},
+          select: { id: true },
+        });
+        await tx.countrySchoolFollowUpEvent.create({
+          data: {
+            followUpId: followUp.id,
+            actorUserId: representative.userId,
+            actorName: representative.name,
+            note: `Sent subscription renewal reminder to ${sentCount} school administrator${sentCount === 1 ? '' : 's'}.`,
+          },
+        });
+      }
+    });
+
+    if (sentCount === 0) {
+      return res.status(502).json({ error: 'Could not deliver the renewal reminder. Check the school audit history before retrying.' });
+    }
+    return res.json({
+      success: true,
+      sentCount,
+      failedCount: failures.length,
+      retryAt: nextCooldownUntil.toISOString(),
+      message: failures.length
+        ? `Reminder sent to ${sentCount} administrator${sentCount === 1 ? '' : 's'}; ${failures.length} delivery${failures.length === 1 ? '' : 'ies'} failed.`
+        : `Renewal reminder sent to ${sentCount} administrator${sentCount === 1 ? '' : 's'}.`,
+    });
+  } catch (error) {
+    console.error('[country-admin] renewal reminder failed:', error);
+    return res.status(500).json({ error: 'Unable to send the renewal reminder. Check the school audit history before retrying.' });
   }
 });
 
