@@ -2755,7 +2755,7 @@ router.get('/school-insights', async (req: Request, res: Response) => {
       admissionsAvailableCount,
       admissionsEnabledCount,
       financingEnabledCount,
-      phaseCounts,
+      phaseClassGroups,
       assessmentWorkflowByStatus,
       resultWorkflowSummary,
       publishedResultCount,
@@ -2777,10 +2777,9 @@ router.get('/school-insights', async (req: Request, res: Response) => {
       prisma.school.count({ where: { ...where, admissionsCapabilityEnabled: true } }),
       prisma.school.count({ where: { ...where, admissionsEnabled: true } }),
       prisma.school.count({ where: { ...where, tuitionFinancingParticipationEnabled: true } }),
-      prisma.schoolOnPhase.groupBy({
-        by: ['phase'],
+      prisma.class.groupBy({
+        by: ['schoolId', 'phase'],
         where: { school: { is: where } },
-        _count: { _all: true },
       }),
       prisma.assessment.groupBy({
         by: ['status'],
@@ -2819,7 +2818,6 @@ router.get('/school-insights', async (req: Request, res: Response) => {
           admissionsCapabilityEnabled: true,
           admissionsEnabled: true,
           tuitionFinancingParticipationEnabled: true,
-          enabledPhases: { select: { phase: true }, orderBy: { phase: 'asc' } },
           _count: {
             select: {
               pupils: true,
@@ -2836,8 +2834,12 @@ router.get('/school-insights', async (req: Request, res: Response) => {
     ]);
 
     const schoolIds = schools.map((school) => school.id);
-    const [pageAssessmentStatuses, pageAssessments, pageResults, pagePublishedResults, pageActivePupils, pageStaffCounts] = schoolIds.length
+    const [pageClassPhases, pageAssessmentStatuses, pageAssessments, pageResults, pagePublishedResults, pageActivePupils, pageStaffCounts] = schoolIds.length
       ? await Promise.all([
+          prisma.class.groupBy({
+            by: ['schoolId', 'phase'],
+            where: { schoolId: { in: schoolIds } },
+          }),
           prisma.assessment.groupBy({
             by: ['schoolId', 'status'],
             where: { schoolId: { in: schoolIds } },
@@ -2880,7 +2882,15 @@ router.get('/school-insights', async (req: Request, res: Response) => {
             _count: { _all: true },
           }),
         ])
-      : [[], [], [], [], [], []];
+      : [[], [], [], [], [], [], []];
+    const phasesBySchool = new Map<string, string[]>();
+    for (const entry of pageClassPhases) {
+      phasesBySchool.set(entry.schoolId, [...(phasesBySchool.get(entry.schoolId) || []), entry.phase]);
+    }
+    const schoolsByPhase = new Map<string, number>();
+    for (const entry of phaseClassGroups) {
+      schoolsByPhase.set(entry.phase, (schoolsByPhase.get(entry.phase) || 0) + 1);
+    }
     type SchoolAssessmentMetric = {
       status: string;
       count: number;
@@ -2963,7 +2973,7 @@ router.get('/school-insights', async (req: Request, res: Response) => {
         assessmentCount: school._count.assessments,
         resultRecordCount: resultMetricsBySchool.get(school.id)?.resultCount || 0,
         publishedResultRecordCount: resultMetricsBySchool.get(school.id)?.publishedResultCount || 0,
-        enabledPhases: school.enabledPhases.map(({ phase }) => phase),
+        phasesInUse: phasesBySchool.get(school.id) || [],
         assessmentWorkflow: [...(workflowBySchool.get(school.id)?.values() || [])],
       })),
       summary: {
@@ -2987,7 +2997,7 @@ router.get('/school-insights', async (req: Request, res: Response) => {
           admissionsEnabled: admissionsEnabledCount,
           financingEnabled: financingEnabledCount,
         },
-        phaseCounts: phaseCounts.map((entry) => ({ phase: entry.phase, count: entry._count._all })),
+        phaseCounts: [...schoolsByPhase].map(([phase, count]) => ({ phase, count })),
         academicWorkflow: {
           assessmentCount,
           resultRecordCount: resultWorkflowSummary._count._all,
