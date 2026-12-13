@@ -62,6 +62,21 @@ describe('results reliability helpers', () => {
     ]);
   });
 
+  it('excludes electives and non-participating pupils from overall class positions', () => {
+    const results = [
+      { id: 'ada-core', pupilId: 'ada', pupil: { ...activePupil, id: 'ada', classId: 'class-1' }, totalScore: 70, scores: null, isElective: false },
+      { id: 'ben-core', pupilId: 'ben', pupil: { ...activePupil, id: 'ben', firstName: 'Ben', classId: 'class-1' }, totalScore: 90, scores: null, isElective: false },
+      { id: 'ada-elective', pupilId: 'ada', pupil: { ...activePupil, id: 'ada', classId: 'class-1' }, totalScore: 100, scores: null, isElective: true },
+      { id: 'ben-elective', pupilId: 'ben', pupil: { ...activePupil, id: 'ben', firstName: 'Ben', classId: 'class-1' }, totalScore: 10, scores: null, isElective: true },
+      { id: 'ben-not-taking', pupilId: 'ben', pupil: { ...activePupil, id: 'ben', firstName: 'Ben', classId: 'class-1' }, totalScore: null, scores: null, isElective: true, participationStatus: 'NOT_TAKING' },
+    ];
+
+    assert.deepEqual(calculateClassPositions(results), [
+      { resultId: 'ben-core', position: 1 },
+      { resultId: 'ada-core', position: 2 },
+    ]);
+  });
+
   it('clears stale positions and persists only active-pupil rankings', async () => {
     const results = [
       { id: 'active-result', pupilId: activePupil.id, pupil: activePupil, totalScore: 80, scores: '{"ca":15}' },
@@ -72,13 +87,16 @@ describe('results reliability helpers', () => {
     const tx = {
       assessment: {
         findFirst: async () => ({
+          classId: null,
+          phase: 'PRIMARY',
           componentData: JSON.stringify({
             components: [{ id: 'ca', name: 'Continuous Assessment', maxScore: 20, weight: 20 }],
           }),
         }),
       },
       result: {
-        findMany: async () => results,
+        findMany: async (args: { where?: { subjectId?: string | null } }) =>
+          args.where?.subjectId === null ? [] : results,
         updateMany: async (args: { data: Record<string, unknown> }) => {
           clears.push(args.data);
           return { count: results.length };
@@ -88,6 +106,9 @@ describe('results reliability helpers', () => {
           return {};
         },
       },
+      subject: { findFirst: async () => ({ name: 'Mathematics' }) },
+      class: { findMany: async () => [{ id: 'class-1' }] },
+      subjectClass: { findMany: async () => [] },
     };
     const prisma = {
       $transaction: async (operation: (transaction: typeof tx) => Promise<void>) => operation(tx),

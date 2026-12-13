@@ -119,14 +119,43 @@ export class ResultsDomainService {
         caComponentId = '';
       }
 
-      const results = await tx.result.findMany({
-        where: { assessmentId, subjectId, assessment: { schoolId } },
-        include: { pupil: true },
+      const subject = await tx.subject.findFirst({
+        where: { id: subjectId, schoolId },
+        select: { name: true },
       });
-      const positions = calculateSubjectPositions(results, caComponentId);
+      if (!subject) return;
+
+      const [subjectResults, legacyResults] = await Promise.all([
+        tx.result.findMany({
+          where: { assessmentId, subjectId, deletedAt: null, assessment: { schoolId } },
+          include: { pupil: true },
+        }),
+        tx.result.findMany({
+          where: { assessmentId, subjectId: null, deletedAt: null, assessment: { schoolId } },
+          include: { pupil: true },
+        }),
+      ]);
+      const normalizedSubjectName = subject.name.trim().replace(/\s+/g, ' ').toLowerCase();
+      const results = [
+        ...subjectResults,
+        ...legacyResults.filter(
+          (result) =>
+            result.subject?.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedSubjectName,
+        ),
+      ];
+      if (results.length === 0) return;
+      const resultsByClass = new Map<string, typeof results>();
+      for (const result of results) {
+        const classId = result.pupil.classId ?? result.classId ?? '';
+        const classResults = resultsByClass.get(classId) ?? [];
+        classResults.push(result);
+        resultsByClass.set(classId, classResults);
+      }
+      const positions = [...resultsByClass.values()]
+        .flatMap((classResults) => calculateSubjectPositions(classResults, caComponentId));
 
       await tx.result.updateMany({
-        where: { assessmentId, subjectId, assessment: { schoolId } },
+        where: { id: { in: results.map((result) => result.id) } },
         data: { subjectPosition: null },
       });
       for (const result of positions) {
@@ -150,24 +179,51 @@ export class ResultsDomainService {
     await this.prisma.$transaction(async (tx) => {
       const assessment = await tx.assessment.findFirst({
         where: { id: assessmentId, schoolId },
-        select: { classId: true },
+        select: { classId: true, phase: true },
       });
       if (!assessment) {
         throw new Error('Assessment not found');
       }
 
+      const classes = await tx.class.findMany({
+        where: {
+          schoolId,
+          ...(assessment.classId ? { id: assessment.classId } : { phase: assessment.phase }),
+        },
+        select: { id: true },
+      });
+      const subjectClasses = await tx.subjectClass.findMany({
+        where: { classId: { in: classes.map((classRecord) => classRecord.id) }, schoolId },
+        include: { subject: { select: { name: true } } },
+      });
+      const subjectClassByKey = new Map(
+        subjectClasses.flatMap((subjectClass) => [
+          [`${subjectClass.classId}:id:${subjectClass.subjectId}`, subjectClass.isElective] as const,
+          [`${subjectClass.classId}:name:${subjectClass.subject.name.trim().toLowerCase()}`, subjectClass.isElective] as const,
+        ]),
+      );
       const results = await tx.result.findMany({
         where: {
           assessmentId,
+          deletedAt: null,
           assessment: { schoolId },
           ...(assessment.classId ? { pupil: { classId: assessment.classId } } : {}),
         },
         include: { pupil: true },
       });
-      const positions = calculateClassPositions(results);
+      const rankedResults = results.map((result) => {
+        const classId = result.pupil.classId ?? result.classId ?? '';
+        const elective = result.subjectId
+          ? subjectClassByKey.get(`${classId}:id:${result.subjectId}`)
+          : result.subject
+            ? subjectClassByKey.get(`${classId}:name:${result.subject.trim().toLowerCase()}`)
+            : undefined;
+        return { ...result, isElective: elective === true };
+      });
+      const positions = calculateClassPositions(rankedResults);
 
       await tx.result.updateMany({
-        where: { assessmentId, assessment: { schoolId } },
+        where: { assessmentId, deletedAt: null, assessment: { schoolId } },
         data: { classPosition: null },
       });
       for (const result of positions) {
@@ -375,7 +431,12 @@ export class ResultsDomainService {
     const now = new Date();
     const { resolveReportSignatory } = await import('../../services/signatory-resolver.js');
     const resultsForSignatories = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId } },
+      where: {
+        assessmentId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
+        assessment: { schoolId },
+      },
       select: { pupilId: true },
       distinct: ['pupilId'],
     });
@@ -414,11 +475,21 @@ export class ResultsDomainService {
       }
 
       const results = await tx.result.findMany({
-        where: { assessmentId, assessment: { schoolId } },
+        where: {
+          assessmentId,
+          deletedAt: null,
+          participationStatus: 'ENROLLED',
+          assessment: { schoolId },
+        },
         select: { id: true, pupilId: true },
       });
       await tx.result.updateMany({
-        where: { assessmentId, assessment: { schoolId } },
+        where: {
+          assessmentId,
+          deletedAt: null,
+          participationStatus: 'ENROLLED',
+          assessment: { schoolId },
+        },
         data: { publishedAt: now },
       });
       if (results.length > 0) {

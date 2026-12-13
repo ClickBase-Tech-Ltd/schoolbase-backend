@@ -72,7 +72,7 @@ async function getConfiguredStudentLimit(schoolId: string): Promise<number | nul
   const school = await prisma.school.findUnique({
     where: { id: schoolId },
     select: { country: true, plan: true },
-  });
+    });
   if (!school) return null;
 
   const market = getBillingMarket(school.country);
@@ -9247,6 +9247,7 @@ router.get('/results/:id', async (req: Request, res: Response) => {
           },
         },
         results: {
+          where: { deletedAt: null },
           include: {
             pupil: {
               select: {
@@ -9276,6 +9277,38 @@ router.get('/results/:id', async (req: Request, res: Response) => {
     if (!assessment) {
       return res.status(404).json({ error: 'Assessment not found' });
     }
+
+    const participationClasses = await prisma.class.findMany({
+      where: {
+        schoolId,
+        ...(assessment.classId
+          ? { id: assessment.classId }
+          : { phase: assessment.phase }),
+      },
+      select: {
+        id: true,
+        name: true,
+        arm: true,
+        pupils: {
+          where: {
+            isActive: true,
+            OR: [{ status: null }, { status: { not: 'INACTIVE' } }],
+          },
+          select: { id: true, firstName: true, lastName: true, admissionNo: true },
+          orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+        },
+        subjectClasses: {
+          where: { schoolId },
+          select: {
+            subjectId: true,
+            isElective: true,
+            subject: { select: { id: true, name: true } },
+          },
+          orderBy: { subject: { name: 'asc' } },
+        },
+      },
+      orderBy: [{ name: 'asc' }, { arm: 'asc' }],
+    });
 
     // Historical assessment results remain visible even after a pupil leaves the school.
     const transformedResults = assessment.results.map((r) => ({
@@ -9391,7 +9424,9 @@ router.get('/results/:id', async (req: Request, res: Response) => {
           historicalTotalMap.set(`${record.studentId}:${record.termId}:${subjectKey}`, record.totalScore);
         });
 
-        const entries = transformedResults.map((result) => {
+        const entries = transformedResults
+          .filter((result) => result.participationStatus !== 'NOT_TAKING')
+          .map((result) => {
           const subjectId = result.subjectRef?.id ?? null;
           const subjectName = result.subjectRef?.name ?? result.subject ?? 'General';
           const subjectKey = buildSubjectKey(subjectId, result.subject ?? null);
@@ -9448,6 +9483,7 @@ router.get('/results/:id', async (req: Request, res: Response) => {
       ...assessment,
       publishedAt: fallbackPublishedAt,
       results: transformedResults,
+      participationClasses,
       thirdTermHistory,
     });
   } catch (error) {
@@ -9763,6 +9799,225 @@ router.patch('/assessments/:id', async (req: Request, res: Response) => {
 });
 
 // POST /api/admin/assessments/{id}/publish - Publish results
+router.patch('/assessments/:id/subject-class-policy', requireSubscription, async (req: Request, res: Response) => {
+  try {
+    const { id: assessmentId } = req.params;
+    const { classId, subjectId, isElective } = req.body as {
+      classId?: unknown;
+      subjectId?: unknown;
+      isElective?: unknown;
+    };
+    const schoolId = await resolveSchoolId(req);
+
+    if (!schoolId) return res.status(401).json({ error: 'School ID required' });
+    if (typeof classId !== 'string' || typeof subjectId !== 'string' || typeof isElective !== 'boolean') {
+      return res.status(400).json({ error: 'classId, subjectId and isElective are required.' });
+    }
+
+    const assessment = await prisma.assessment.findFirst({
+      where: { id: assessmentId, schoolId },
+      select: { id: true, classId: true, phase: true, status: true },
+    });
+    if (!assessment) return res.status(404).json({ error: 'Assessment not found' });
+    if (assessment.status !== 'DRAFT') {
+      return res.status(409).json({ error: 'Subject participation policy can only be changed while the assessment is a draft.' });
+    }
+
+    const classRecord = await prisma.class.findFirst({
+      where: {
+        id: classId,
+        schoolId,
+        ...(assessment.classId ? {} : { phase: assessment.phase }),
+      },
+      select: { id: true },
+    });
+    if (assessment.classId && assessment.classId !== classId) {
+      return res.status(400).json({ error: 'Class is outside this assessment.' });
+    }
+    if (!classRecord) return res.status(400).json({ error: 'Class is outside this assessment.' });
+
+    const updated = await prisma.$transaction(async (tx) => {
+      const assignment = await tx.subjectClass.updateMany({
+        where: { schoolId, classId, subjectId },
+        data: { isElective },
+      });
+      if (assignment.count === 1) {
+        await tx.result.updateMany({
+          where: { assessmentId, deletedAt: null },
+          data: { classPosition: null },
+        });
+      }
+      return assignment;
+    });
+    if (updated.count !== 1) {
+      return res.status(404).json({ error: 'Subject is not assigned to this class.' });
+    }
+
+    return res.json({ success: true, classId, subjectId, isElective });
+  } catch (error) {
+    console.error('Error updating assessment subject policy:', error);
+    return res.status(500).json({ error: 'Failed to update subject policy' });
+  }
+});
+
+router.patch('/assessments/:id/subject-participation', requireSubscription, async (req: Request, res: Response) => {
+  try {
+    const { id: assessmentId } = req.params;
+    const { classId, pupilId, subjectId, participationStatus } = req.body as {
+      classId?: unknown;
+      pupilId?: unknown;
+      subjectId?: unknown;
+      participationStatus?: unknown;
+    };
+    const schoolId = await resolveSchoolId(req);
+    const userId = (req as any).user?.id || 'SYSTEM';
+
+    if (!schoolId) return res.status(401).json({ error: 'School ID required' });
+    if (
+      typeof classId !== 'string' ||
+      typeof pupilId !== 'string' ||
+      typeof subjectId !== 'string' ||
+      !['ENROLLED', 'NOT_TAKING'].includes(String(participationStatus))
+    ) {
+      return res.status(400).json({ error: 'A class, pupil, subject and valid participation status are required.' });
+    }
+
+    const outcome = await prisma.$transaction(async (tx) => {
+      const assessment = await tx.assessment.findFirst({
+        where: { id: assessmentId, schoolId },
+        select: { id: true, classId: true, phase: true, status: true },
+      });
+      if (!assessment) throw Object.assign(new Error('Assessment not found'), { statusCode: 404 });
+      if (assessment.status !== 'DRAFT') {
+        throw Object.assign(new Error('Subject participation can only be changed while the assessment is a draft.'), { statusCode: 409 });
+      }
+
+      const [classRecord, pupil, assignment] = await Promise.all([
+        tx.class.findFirst({
+          where: {
+            id: classId,
+            schoolId,
+            ...(assessment.classId ? {} : { phase: assessment.phase }),
+          },
+          select: { id: true },
+        }),
+        tx.pupil.findFirst({
+          where: {
+            id: pupilId,
+            schoolId,
+            classId,
+            isActive: true,
+            OR: [{ status: null }, { status: { not: 'INACTIVE' } }],
+          },
+          select: { id: true },
+        }),
+        tx.subjectClass.findFirst({
+          where: { schoolId, classId, subjectId },
+          include: { subject: { select: { id: true, name: true } } },
+        }),
+      ]);
+      if (assessment.classId && assessment.classId !== classId) {
+        throw Object.assign(new Error('Class is outside this assessment.'), { statusCode: 400 });
+      }
+      if (!classRecord || !pupil || !assignment) {
+        throw Object.assign(new Error('The pupil, class or subject is not eligible for this assessment.'), { statusCode: 400 });
+      }
+      if (participationStatus === 'NOT_TAKING' && !assignment.isElective) {
+        throw Object.assign(new Error('Core subjects cannot be marked as not taken.'), { statusCode: 400 });
+      }
+
+      const existing = await tx.result.findFirst({
+        where: {
+          assessmentId,
+          pupilId,
+          deletedAt: null,
+          OR: [
+            { subjectId },
+            { subjectId: null, subject: assignment.subject.name },
+          ],
+        },
+        select: {
+          id: true,
+          participationStatus: true,
+          caScore: true,
+          testScore: true,
+          examScore: true,
+          totalScore: true,
+          scores: true,
+        },
+      });
+      if (
+        participationStatus === 'NOT_TAKING' &&
+        existing &&
+        (
+          [existing.caScore, existing.testScore, existing.examScore, existing.totalScore].some((score) => score !== null) ||
+          existing.scores !== null
+        )
+      ) {
+        throw Object.assign(new Error('This pupil already has marks for the subject. Clear or review those marks before marking the pupil as not taking it.'), { statusCode: 409 });
+      }
+
+      const data = {
+        participationStatus: String(participationStatus),
+        subjectId,
+        subject: assignment.subject.name,
+        classId,
+        updatedBy: userId,
+        ...(participationStatus === 'NOT_TAKING' ? { classPosition: null, subjectPosition: null } : {}),
+      };
+      const result = existing
+        ? await tx.result.update({ where: { id: existing.id }, data })
+        : await tx.result.create({
+            data: {
+              assessmentId,
+              pupilId,
+              ...data,
+            },
+          });
+      await tx.result.updateMany({
+        where: { assessmentId, deletedAt: null },
+        data: { classPosition: null, subjectPosition: null },
+      });
+      await tx.resultAudit.create({
+        data: {
+          schoolId,
+          assessmentId,
+          resultId: result.id,
+          pupilId,
+          action: 'PARTICIPATION_UPDATED',
+          changes: JSON.stringify({
+            subjectId,
+            subjectName: assignment.subject.name,
+            previousStatus: existing?.participationStatus ?? null,
+            participationStatus,
+          }),
+          changedBy: userId,
+          changedAt: new Date(),
+        },
+      });
+      return { result, subjectName: assignment.subject.name };
+    });
+
+    return res.json({
+      success: true,
+      pupilId,
+      subjectId,
+      subjectName: outcome.subjectName,
+      participationStatus: outcome.result.participationStatus,
+      result: outcome.result,
+    });
+  } catch (error) {
+    const statusCode = typeof error === 'object' && error !== null && 'statusCode' in error
+      ? Number(error.statusCode)
+      : 500;
+    if (statusCode !== 500) {
+      return res.status(statusCode).json({ error: (error as Error).message });
+    }
+    console.error('Error updating assessment subject participation:', error);
+    return res.status(500).json({ error: 'Failed to update subject participation' });
+  }
+});
+
 router.post('/assessments/:id/publish', requireSubscription, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -11494,10 +11749,22 @@ router.put('/classes/:classId/subjects', async (req: Request, res: Response) => 
         throw Object.assign(new Error('One or more subjects do not belong to this school.'), { statusCode: 400 });
       }
 
+      const existingAssignments = await tx.subjectClass.findMany({
+        where: { classId, schoolId },
+        select: { subjectId: true, isElective: true },
+      });
+      const electiveBySubjectId = new Map(
+        existingAssignments.map((assignment) => [assignment.subjectId, assignment.isElective]),
+      );
       await tx.subjectClass.deleteMany({ where: { classId, schoolId } });
       if (uniqueSubjectIds.length) {
         await tx.subjectClass.createMany({
-          data: uniqueSubjectIds.map((subjectId) => ({ schoolId, classId, subjectId })),
+          data: uniqueSubjectIds.map((subjectId) => ({
+            schoolId,
+            classId,
+            subjectId,
+            isElective: electiveBySubjectId.get(subjectId) ?? false,
+          })),
         });
       }
 
@@ -11553,10 +11820,22 @@ router.put('/subjects/:id/classes', async (req: Request, res: Response) => {
         throw Object.assign(new Error('One or more classes do not belong to this school.'), { statusCode: 400 });
       }
 
+      const existingAssignments = await tx.subjectClass.findMany({
+        where: { subjectId, schoolId },
+        select: { classId: true, isElective: true },
+      });
+      const electiveByClassId = new Map(
+        existingAssignments.map((assignment) => [assignment.classId, assignment.isElective]),
+      );
       await tx.subjectClass.deleteMany({ where: { subjectId, schoolId } });
       if (uniqueClassIds.length) {
         await tx.subjectClass.createMany({
-          data: uniqueClassIds.map((classId) => ({ schoolId, classId, subjectId })),
+          data: uniqueClassIds.map((classId) => ({
+            schoolId,
+            classId,
+            subjectId,
+            isElective: electiveByClassId.get(classId) ?? false,
+          })),
         });
       }
 

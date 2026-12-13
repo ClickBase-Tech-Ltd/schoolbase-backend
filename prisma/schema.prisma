@@ -2277,6 +2277,7 @@ model SubjectClass {
   schoolId  String
   classId   String
   subjectId String
+  isElective Boolean @default(false)
   createdAt DateTime @default(now())
   class     Class    @relation(fields: [classId], references: [id], onDelete: Cascade)
   school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
@@ -2687,6 +2688,7 @@ model Result {
   publishedAt     DateTime?
   subjectId       String?
   classId         String?
+  participationStatus String @default("ENROLLED")
   createdAt       DateTime      @default(now())
   totalScore      Float?
   updatedAt       DateTime      @default(now()) @updatedAt

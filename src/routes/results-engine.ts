@@ -5,6 +5,7 @@ import { ResultsDomainService } from '../domain/results/ResultsDomainService.js'
 import { resolveStoredAssessmentTotal } from '../services/result-score-calculation.js';
 import { getSessionSecret } from '../services/security-config.js';
 import { resolveSchoolScope } from '../services/security-context.js';
+import { isStudentCurrentlyEnrolled } from '../services/student-lifecycle.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -73,7 +74,12 @@ router.post('/calculate-grades/:assessmentId', async (req: Request, res: Respons
     // Verify assessment exists and belongs to school
     const assessment = await prisma.assessment.findFirst({
       where: { id: assessmentId, schoolId },
-      include: { results: true },
+      include: {
+        results: {
+          where: { deletedAt: null },
+          include: { pupil: { select: { isActive: true, status: true } } },
+        },
+      },
     });
 
     if (!assessment) {
@@ -103,6 +109,7 @@ router.post('/calculate-grades/:assessmentId', async (req: Request, res: Respons
     const errors = [];
 
     for (const result of assessment.results) {
+      if (result.participationStatus === 'NOT_TAKING' || !isStudentCurrentlyEnrolled(result.pupil)) continue;
       try {
         const effectiveTotal = calculateResultTotal(result);
         if (effectiveTotal !== null) {
@@ -180,7 +187,12 @@ router.post('/calculate-positions/:assessmentId', async (req: Request, res: Resp
     // Verify assessment exists and belongs to school
     const assessment = await prisma.assessment.findFirst({
       where: { id: assessmentId, schoolId },
-      include: { results: true },
+      include: {
+        results: {
+          where: { deletedAt: null },
+          include: { pupil: { select: { isActive: true, status: true } } },
+        },
+      },
     });
 
     if (!assessment) {
@@ -198,7 +210,14 @@ router.post('/calculate-positions/:assessmentId', async (req: Request, res: Resp
     }
 
     // Check grades calculated
-    const missingGrades = assessment.results.filter((r) => !r.grade);
+    const missingGrades = assessment.results.filter(
+      (result) =>
+        result.participationStatus !== 'NOT_TAKING' &&
+        isStudentCurrentlyEnrolled(result.pupil) &&
+        result.totalScore !== null &&
+        result.totalScore !== undefined &&
+        !result.grade,
+    );
     if (missingGrades.length > 0) {
       return res.status(400).json({
         error: 'GRADES_NOT_CALCULATED',
@@ -208,10 +227,25 @@ router.post('/calculate-positions/:assessmentId', async (req: Request, res: Resp
     }
 
     // Calculate subject positions for each subject
+    const resultSubjectIds = assessment.results
+      .map((result) => result.subjectId)
+      .filter((subjectId): subjectId is string => subjectId !== null);
+    const classRecords = await prisma.class.findMany({
+      where: {
+        schoolId,
+        ...(assessment.classId ? { id: assessment.classId } : { phase: assessment.phase }),
+      },
+      select: { id: true },
+    });
+    const subjectAssignments = await prisma.subjectClass.findMany({
+      where: { schoolId, classId: { in: classRecords.map((classRecord) => classRecord.id) } },
+      select: { subjectId: true },
+    });
     const subjectIds = new Set(
-      assessment.results
-        .map((r) => r.subjectId)
-        .filter((id) => id !== null)
+      [
+        ...resultSubjectIds,
+        ...subjectAssignments.map((assignment) => assignment.subjectId),
+      ]
     );
 
     let subjectPositionCount = 0;

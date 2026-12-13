@@ -12,6 +12,10 @@ interface RankablePupil {
 interface RankableResult {
   id: string;
   pupilId: string;
+  subjectId?: string | null;
+  subject?: string | null;
+  participationStatus?: string | null;
+  isElective?: boolean;
   totalScore: number | null;
   scores: string | null;
   pupil: RankablePupil;
@@ -40,6 +44,7 @@ export function calculateSubjectPositions(
 ): ResultPosition[] {
   const rankable = results
     .filter((result) => isStudentCurrentlyEnrolled(result.pupil))
+    .filter((result) => result.participationStatus !== 'NOT_TAKING')
     .filter((result): result is RankableResult & { totalScore: number } =>
       typeof result.totalScore === 'number' && Number.isFinite(result.totalScore),
     )
@@ -73,6 +78,7 @@ export function calculateSubjectPositions(
 export function calculateClassPositions(results: RankableResult[]): ResultPosition[] {
   const activeResults = results
     .filter((result) => isStudentCurrentlyEnrolled(result.pupil))
+    .filter((result) => result.participationStatus !== 'NOT_TAKING' && result.isElective !== true)
     .filter((result): result is RankableResult & { totalScore: number } =>
       typeof result.totalScore === 'number' && Number.isFinite(result.totalScore),
     );

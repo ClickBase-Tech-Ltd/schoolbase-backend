@@ -753,7 +753,12 @@ class PDFReportCardService {
 
     // Get all students in this assessment
     const results = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId } },
+      where: {
+        assessmentId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
+        assessment: { schoolId },
+      },
       select: { pupilId: true },
       distinct: ['pupilId'],
     });

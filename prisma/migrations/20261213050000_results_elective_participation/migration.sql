@@ -1,0 +1,5 @@
+ALTER TABLE `SubjectClass`
+  ADD COLUMN `isElective` BOOLEAN NOT NULL DEFAULT false;
+
+ALTER TABLE `Result`
+  ADD COLUMN `participationStatus` VARCHAR(24) NOT NULL DEFAULT 'ENROLLED';

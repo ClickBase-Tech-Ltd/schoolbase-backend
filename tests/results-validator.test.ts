@@ -32,6 +32,7 @@ function makeResult(
     grade: isComplete ? 'F' : null,
     classPosition: isComplete ? 1 : null,
     subjectPosition: isComplete ? 1 : null,
+    participationStatus: 'ENROLLED',
     caScore: isComplete ? 20 * scoreRatio : null,
     testScore: isComplete ? 20 * scoreRatio : null,
     examScore: isComplete ? 60 * scoreRatio : null,
@@ -39,7 +40,11 @@ function makeResult(
   };
 }
 
-function makeValidator(results: ReturnType<typeof makeResult>[], subjectNames: string[] = []) {
+function makeValidator(
+  results: ReturnType<typeof makeResult>[],
+  subjectNames: string[] = [],
+  electiveNames: string[] = [],
+) {
   const assessment = {
     id: 'assessment-1',
     schoolId: 'school-1',
@@ -53,6 +58,7 @@ function makeValidator(results: ReturnType<typeof makeResult>[], subjectNames: s
     {
       pupils: [...activePupils, inactivePupil],
       subjectClasses: subjectNames.map((name, index) => ({
+        isElective: electiveNames.includes(name),
         subject: { id: `subject-${index + 1}`, name },
       })),
     },
@@ -107,19 +113,51 @@ describe('ResultsValidator active roster coverage', () => {
     assert.deepEqual(validation.blockers, []);
   });
 
-  it('reports missing subject combinations as non-blocking review warnings', async () => {
+  it('blocks unconfirmed elective participation while preserving review samples', async () => {
     const validator = makeValidator([
-      makeResult(activePupils[0], 75, { name: 'Science' }),
-      makeResult(activePupils[1], 80, { name: 'Science' }),
-    ], ['Science', ' Science ']);
+      makeResult(activePupils[0], 75, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[0], 70, { id: 'subject-2', name: 'Art' }),
+    ], ['Mathematics', 'Art'], ['Art']);
 
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
     const subjectCoverageWarning = validation.warnings.find((warning) => warning.field === 'subjectCoverage');
 
-    assert.equal(validation.isValid, true);
+    assert.equal(validation.isValid, false);
     assert.ok(subjectCoverageWarning);
-    assert.equal(subjectCoverageWarning.details?.count, 4);
+    assert.equal(subjectCoverageWarning.details?.count, 1);
+    assert.ok(validation.blockers.some((blocker) => blocker.field === 'electiveParticipation'));
     assert.equal(validation.blockers.some((blocker) => blocker.field === 'subjectCoverage'), false);
+  });
+
+  it('allows explicitly non-participating pupils to omit elective scores and positions', async () => {
+    const notTaking = {
+      ...makeResult(activePupils[1], null, { id: 'subject-2', name: 'Art' }),
+      participationStatus: 'NOT_TAKING',
+    };
+    const validator = makeValidator([
+      makeResult(activePupils[0], 75, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[0], 70, { id: 'subject-2', name: 'Art' }),
+      notTaking,
+    ], ['Mathematics', 'Art'], ['Art']);
+
+    const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
+
+    assert.equal(validation.isValid, true);
+    assert.deepEqual(validation.blockers, []);
+  });
+
+  it('blocks missing core subject results', async () => {
+    const validator = makeValidator([
+      makeResult(activePupils[0], 75, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
+    ], ['Mathematics', 'English']);
+
+    const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
+
+    assert.equal(validation.isValid, false);
+    assert.ok(validation.blockers.some((blocker) => blocker.field === 'subjectCoverage'));
   });
 
   it('continues to block assessments with invalid scores', async () => {

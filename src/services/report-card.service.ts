@@ -197,6 +197,8 @@ class ReportCardService {
           schoolId,
         },
         pupilId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
       },
       include: {
         assessment: {
@@ -364,6 +366,8 @@ class ReportCardService {
       where: {
         assessmentId,
         pupilId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
         assessment: { schoolId },
         pupil: { schoolId },
       },
@@ -564,11 +568,13 @@ class ReportCardService {
         : 0;
 
     // Get student's class position (should be same across all subjects)
-    const cohortClassId = assessment.classId ?? pupil.classId;
+    const cohortClassId = assessment.classId ?? pupil.classId ?? classInfo.id;
     const rankingResults = showClassPosition
       ? await this.prisma.result.findMany({
           where: {
             assessmentId,
+            deletedAt: null,
+            participationStatus: 'ENROLLED',
             assessment: { schoolId },
             pupil: {
               schoolId,
@@ -578,6 +584,8 @@ class ReportCardService {
           select: {
             id: true,
             pupilId: true,
+            subjectId: true,
+            subject: true,
             totalScore: true,
             scores: true,
             pupil: {
@@ -593,7 +601,28 @@ class ReportCardService {
           },
         })
       : [];
-    const calculatedPositions = calculateClassPositions(rankingResults);
+    const rankingSubjectClasses = showClassPosition
+      ? await this.prisma.subjectClass.findMany({
+          where: { schoolId, classId: cohortClassId },
+          select: { subjectId: true, isElective: true },
+        })
+      : [];
+    const electiveSubjectIds = new Set(
+      rankingSubjectClasses.filter((assignment) => assignment.isElective).map((assignment) => assignment.subjectId),
+    );
+    const electiveSubjects = electiveSubjectIds.size > 0
+      ? await this.prisma.subject.findMany({
+          where: { id: { in: [...electiveSubjectIds] }, schoolId },
+          select: { name: true },
+        })
+      : [];
+    const electiveSubjectNames = new Set(electiveSubjects.map((subject) => subject.name.trim().toLowerCase()));
+    const calculatedPositions = calculateClassPositions(rankingResults.map((result) => ({
+      ...result,
+      isElective: result.subjectId
+        ? electiveSubjectIds.has(result.subjectId)
+        : Boolean(result.subject && electiveSubjectNames.has(result.subject.trim().toLowerCase())),
+    })));
     const rankByResultId = new Map(
       calculatedPositions.map(({ resultId, position }) => [resultId, position]),
     );
@@ -760,7 +789,13 @@ class ReportCardService {
 
     // Get all results for this assessment
     const results = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId }, pupil: { schoolId } },
+      where: {
+        assessmentId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
+        assessment: { schoolId },
+        pupil: { schoolId },
+      },
       select: { pupilId: true },
       distinct: ['pupilId'],
     });
@@ -807,7 +842,13 @@ class ReportCardService {
 
     // Get all unique students in this assessment
     const results = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId }, pupil: { schoolId } },
+      where: {
+        assessmentId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
+        assessment: { schoolId },
+        pupil: { schoolId },
+      },
       include: {
         pupil: true,
       },
@@ -861,7 +902,13 @@ class ReportCardService {
 
     // Get all results
     const results = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId }, pupil: { schoolId } },
+      where: {
+        assessmentId,
+        deletedAt: null,
+        participationStatus: 'ENROLLED',
+        assessment: { schoolId },
+        pupil: { schoolId },
+      },
     });
 
     const gradingScales = await this.prisma.gradingScale.findMany({

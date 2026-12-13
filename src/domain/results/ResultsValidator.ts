@@ -54,6 +54,7 @@ export class ResultsValidator {
           },
         },
         results: {
+          where: { deletedAt: null },
           include: { pupil: true, subjectRef: true },
         },
         _count: { select: { results: true } },
@@ -147,19 +148,20 @@ export class ResultsValidator {
 
     // Subject coverage is advisory because pupils may take different class subjects.
     const missingSubjects: Array<{ pupilName: string; subjectName: string }> = [];
+    const missingCoreSubjects: Array<{ pupilName: string; subjectName: string }> = [];
+    const unresolvedElectives: Array<{ pupilName: string; subjectName: string }> = [];
+    const coreResultIds = new Set<string>();
+    const coreSubjectsMarkedNotTaken: Array<{ pupilName: string; subjectName: string }> = [];
     for (const classRecord of assessmentClasses) {
-      const expectedSubjects = classRecord.subjectClasses.map((subjectClass) => subjectClass.subject);
+      const expectedSubjects = classRecord.subjectClasses;
       const subjectNameCounts = new Map<string, number>();
-      for (const subject of expectedSubjects) {
+      for (const { subject } of expectedSubjects) {
         const normalizedName = subject.name.trim().replace(/\s+/g, ' ').toLowerCase();
         subjectNameCounts.set(normalizedName, (subjectNameCounts.get(normalizedName) ?? 0) + 1);
       }
 
       for (const pupil of classRecord.pupils.filter(isStudentCurrentlyEnrolled)) {
         const pupilResults = assessment.results.filter((result) => result.pupilId === pupil.id);
-        const pupilSubjectIds = new Set(
-          pupilResults.map((result) => result.subjectId).filter((subjectId): subjectId is string => Boolean(subjectId))
-        );
         const legacySubjectNames = new Set(
           pupilResults
             .flatMap((result) =>
@@ -169,15 +171,43 @@ export class ResultsValidator {
             )
         );
 
-        for (const subject of expectedSubjects) {
+        for (const subjectClass of expectedSubjects) {
+          const { subject } = subjectClass;
           const normalizedName = subject.name.trim().replace(/\s+/g, ' ').toLowerCase();
-          const hasLegacyNameMatch =
-            subjectNameCounts.get(normalizedName) === 1 && legacySubjectNames.has(normalizedName);
-          if (!pupilSubjectIds.has(subject.id) && !hasLegacyNameMatch) {
+          const hasLegacyNameMatch = subjectNameCounts.get(normalizedName) === 1 &&
+            legacySubjectNames.has(normalizedName);
+          const matchingResults = pupilResults.filter((result) =>
+            result.subjectId === subject.id ||
+            (!result.subjectId && hasLegacyNameMatch &&
+              result.subject?.trim().replace(/\s+/g, ' ').toLowerCase() === normalizedName)
+          );
+          const participation = matchingResults[0]?.participationStatus ?? 'ENROLLED';
+          if (matchingResults.length === 0) {
             missingSubjects.push({
               pupilName: `${pupil.firstName} ${pupil.lastName}`,
               subjectName: subject.name || 'Unknown',
             });
+            if (this.isSubjectElective(subjectClass)) {
+              unresolvedElectives.push({
+                pupilName: `${pupil.firstName} ${pupil.lastName}`,
+                subjectName: subject.name || 'Unknown',
+              });
+            } else {
+              missingCoreSubjects.push({
+                pupilName: `${pupil.firstName} ${pupil.lastName}`,
+                subjectName: subject.name || 'Unknown',
+              });
+            }
+          } else if (participation === 'NOT_TAKING') {
+            if (this.isSubjectElective(subjectClass)) {
+              continue;
+            }
+            coreSubjectsMarkedNotTaken.push({
+              pupilName: `${pupil.firstName} ${pupil.lastName}`,
+              subjectName: subject.name || 'Unknown',
+            });
+          } else if (!this.isSubjectElective(subjectClass)) {
+            matchingResults.forEach((result) => coreResultIds.add(result.id));
           }
         }
       }
@@ -186,7 +216,7 @@ export class ResultsValidator {
     if (missingSubjects.length > 0) {
       warnings.push({
         field: 'subjectCoverage',
-        message: `${missingSubjects.length} pupil-subject ${missingSubjects.length === 1 ? 'combination is' : 'combinations are'} not recorded. Confirm these are not subjects the pupils do not take.`,
+        message: `${missingSubjects.length} pupil-subject ${missingSubjects.length === 1 ? 'combination is' : 'combinations are'} not recorded. Missing core results and unconfirmed elective participation block publishing.`,
         severity: 'warning',
         details: {
           count: missingSubjects.length,
@@ -195,9 +225,52 @@ export class ResultsValidator {
       });
     }
 
+    if (missingCoreSubjects.length > 0) {
+      const error: ValidationError = {
+        field: 'subjectCoverage',
+        message: `${missingCoreSubjects.length} required core subject result${missingCoreSubjects.length === 1 ? ' is' : 's are'} missing.`,
+        severity: 'error',
+        details: { count: missingCoreSubjects.length, samples: missingCoreSubjects.slice(0, 5) },
+      };
+      errors.push(error);
+      blockers.push(error);
+    }
+
+    if (unresolvedElectives.length > 0) {
+      const error: ValidationError = {
+        field: 'electiveParticipation',
+        message: `Confirm whether ${unresolvedElectives.length} pupil-elective combination${unresolvedElectives.length === 1 ? '' : 's'} is taken or not taken.`,
+        severity: 'error',
+        details: { count: unresolvedElectives.length, samples: unresolvedElectives.slice(0, 5) },
+      };
+      errors.push(error);
+      blockers.push(error);
+    }
+
+    if (coreSubjectsMarkedNotTaken.length > 0) {
+      const error: ValidationError = {
+        field: 'coreParticipation',
+        message: `${coreSubjectsMarkedNotTaken.length} core subject result${coreSubjectsMarkedNotTaken.length === 1 ? ' is' : 's are'} incorrectly marked as not taken.`,
+        severity: 'error',
+        details: { count: coreSubjectsMarkedNotTaken.length, samples: coreSubjectsMarkedNotTaken.slice(0, 5) },
+      };
+      errors.push(error);
+      blockers.push(error);
+    }
+
     const activeRosterResults = assessment.results.filter((result) =>
-      expectedPupilIds.has(result.pupilId)
+      expectedPupilIds.has(result.pupilId) && result.participationStatus !== 'NOT_TAKING'
     );
+
+    if (activeRosterResults.length === 0) {
+      const error: ValidationError = {
+        field: 'results',
+        message: 'No active students are currently enrolled in a subject with a recorded result.',
+        severity: 'error',
+      };
+      errors.push(error);
+      blockers.push(error);
+    }
 
     // Inactive pupils' saved rows are retained but no longer block a current assessment.
     const resultsWithoutTotals = activeRosterResults.filter(
@@ -231,12 +304,14 @@ export class ResultsValidator {
 
     // VALIDATION 7: Positions calculated
     const resultsWithoutPositions = activeRosterResults.filter(
-      (r) => !r.classPosition || !r.subjectPosition
+      (r) =>
+        (Boolean(r.subjectId || r.subject?.trim()) && !r.subjectPosition) ||
+        (coreResultIds.has(r.id) && !r.classPosition)
     );
     if (resultsWithoutPositions.length > 0) {
       const error: ValidationError = {
         field: 'positions',
-        message: `Teachers still need to record their scores or to confirm positions for ${resultsWithoutPositions.length} result${resultsWithoutPositions.length === 1 ? '' : 's'}.`,
+        message: `Positions are missing for ${resultsWithoutPositions.length} enrolled result${resultsWithoutPositions.length === 1 ? '' : 's'}.`,
         severity: 'error',
         details: { count: resultsWithoutPositions.length },
       };
@@ -304,6 +379,10 @@ export class ResultsValidator {
   /**
    * Validate component data structure
    */
+  private isSubjectElective(subjectClass: { isElective?: boolean } | undefined): boolean {
+    return subjectClass?.isElective === true;
+  }
+
   private validateComponentData(componentData: string | null): ValidationError | null {
     if (!componentData) {
       return {
