@@ -271,35 +271,34 @@ export class ResultsDomainService {
 
     // Determine current state based on data
     const hasComponentData = !!assessment.componentData;
-    const hasScores =
-      assessment.results.length > 0 &&
-      assessment.results.some((r) => r.totalScore !== null && r.totalScore !== undefined);
-    const hasGrades =
-      assessment.results.length > 0 &&
-      assessment.results.some((r) => r.grade !== null && r.grade !== undefined);
-    const hasPositions =
-      assessment.results.length > 0 &&
-      assessment.results.some((r) => r.classPosition !== null && r.classPosition !== undefined);
-
-    // State calculation logic
     if (!hasComponentData) return ResultWorkflowState.DRAFT;
+
+    const validation = await this.validateResults(assessmentId, schoolId);
+    if (validation.isValid) {
+      const results = await this.prisma.result.findMany({
+        where: { assessmentId, assessment: { schoolId } },
+        select: { lockedAt: true },
+        take: 1,
+      });
+      if (results[0]?.lockedAt) return ResultWorkflowState.LOCKED;
+      return ResultWorkflowState.VALIDATED;
+    }
+
+    const hasScores = assessment.results.some(
+      (result) => result.totalScore !== null && result.totalScore !== undefined
+    );
+    const hasGrades = assessment.results.some(
+      (result) => result.grade !== null && result.grade !== undefined
+    );
+    const hasPositions = assessment.results.some(
+      (result) => result.classPosition !== null && result.classPosition !== undefined
+    );
+
     if (!hasScores) return ResultWorkflowState.CONFIGURED;
     if (!hasGrades) return ResultWorkflowState.SCORED;
     if (!hasPositions) return ResultWorkflowState.GRADED;
 
-    // Check if validated
-    const validation = await this.validateResults(assessmentId, schoolId);
-    if (!validation.isValid) return ResultWorkflowState.POSITIONED;
-
-    // If locked, stay locked
-    const results = await this.prisma.result.findMany({
-      where: { assessmentId, assessment: { schoolId } },
-      select: { lockedAt: true },
-      take: 1,
-    });
-    if (results[0]?.lockedAt) return ResultWorkflowState.LOCKED;
-
-    return ResultWorkflowState.VALIDATED;
+    return ResultWorkflowState.POSITIONED;
   }
 
   // ==================== LOCKING ====================

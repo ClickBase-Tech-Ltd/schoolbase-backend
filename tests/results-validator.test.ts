@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { PrismaClient } from '@prisma/client';
+import { ResultsDomainService } from '../src/domain/results/ResultsDomainService.ts';
+import { ResultWorkflowState } from '../src/domain/results/ResultWorkflowState.ts';
 import { ResultsValidator } from '../src/domain/results/ResultsValidator.ts';
 import { DEFAULT_ASSESSMENT_COMPONENTS } from '../src/services/result-score-calculation.ts';
 
@@ -113,7 +115,7 @@ describe('ResultsValidator active roster coverage', () => {
     assert.deepEqual(validation.blockers, []);
   });
 
-  it('blocks unconfirmed elective participation while preserving review samples', async () => {
+  it('reports unconfirmed elective participation as a non-blocking review warning', async () => {
     const validator = makeValidator([
       makeResult(activePupils[0], 75, { id: 'subject-1', name: 'Mathematics' }),
       makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
@@ -123,10 +125,11 @@ describe('ResultsValidator active roster coverage', () => {
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
     const subjectCoverageWarning = validation.warnings.find((warning) => warning.field === 'subjectCoverage');
 
-    assert.equal(validation.isValid, false);
+    assert.equal(validation.isValid, true);
     assert.ok(subjectCoverageWarning);
     assert.equal(subjectCoverageWarning.details?.count, 1);
-    assert.ok(validation.blockers.some((blocker) => blocker.field === 'electiveParticipation'));
+    assert.ok(validation.warnings.some((warning) => warning.field === 'electiveParticipation'));
+    assert.equal(validation.blockers.some((blocker) => blocker.field === 'electiveParticipation'), false);
     assert.equal(validation.blockers.some((blocker) => blocker.field === 'subjectCoverage'), false);
   });
 
@@ -148,16 +151,34 @@ describe('ResultsValidator active roster coverage', () => {
     assert.deepEqual(validation.blockers, []);
   });
 
-  it('blocks missing core subject results', async () => {
+  it('reports missing core results, totals, grades, and positions as review warnings', async () => {
     const validator = makeValidator([
-      makeResult(activePupils[0], 75, { id: 'subject-1', name: 'Mathematics' }),
-      makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
+      makeResult(activePupils[0], null, { id: 'subject-1', name: 'Mathematics' }),
     ], ['Mathematics', 'English']);
 
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
 
+    assert.equal(validation.isValid, true);
+    assert.deepEqual(validation.blockers, []);
+    for (const field of ['subjectCoverage', 'totalScores', 'grades', 'positions']) {
+      assert.ok(validation.warnings.some((warning) => warning.field === field), `${field} should be a warning`);
+    }
+  });
+
+  it('continues to block a core subject marked as not taken', async () => {
+    const notTakingCore = {
+      ...makeResult(activePupils[0], null, { id: 'subject-1', name: 'Mathematics' }),
+      participationStatus: 'NOT_TAKING',
+    };
+    const validator = makeValidator([
+      notTakingCore,
+      makeResult(activePupils[1], 80, { id: 'subject-1', name: 'Mathematics' }),
+    ], ['Mathematics']);
+
+    const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
+
     assert.equal(validation.isValid, false);
-    assert.ok(validation.blockers.some((blocker) => blocker.field === 'subjectCoverage'));
+    assert.ok(validation.blockers.some((blocker) => blocker.field === 'coreParticipation'));
   });
 
   it('continues to block assessments with invalid scores', async () => {
@@ -169,12 +190,38 @@ describe('ResultsValidator active roster coverage', () => {
     assert.ok(validation.blockers.some((blocker) => blocker.field === 'scoreRange'));
   });
 
-  it('continues to block assessments with no recorded results', async () => {
+  it('allows publishing an assessment with no result rows after review', async () => {
     const validator = makeValidator([]);
 
     const validation = await validator.validateAssessmentResults('assessment-1', 'school-1');
 
-    assert.equal(validation.isValid, false);
-    assert.ok(validation.blockers.some((blocker) => blocker.field === 'results'));
+    assert.equal(validation.isValid, true);
+    assert.deepEqual(validation.blockers, []);
+    assert.ok(validation.warnings.some((warning) => warning.field === 'results'));
+  });
+});
+
+describe('ResultsDomainService incomplete assessment workflow', () => {
+  it('marks an incomplete assessment validated after review warnings are accepted', async () => {
+    const prisma = {
+      assessment: {
+        findFirst: async () => ({
+          componentData: JSON.stringify({ components: DEFAULT_ASSESSMENT_COMPONENTS }),
+          results: [],
+        }),
+      },
+      result: { findMany: async () => [] },
+    } as unknown as PrismaClient;
+    const service = new ResultsDomainService(prisma);
+    service.validateResults = async () => ({
+      isValid: true,
+      errors: [],
+      warnings: [{ field: 'results', message: 'No results recorded', severity: 'warning' }],
+      blockers: [],
+    });
+
+    const state = await service.calculateNextState('assessment-1', 'school-1');
+
+    assert.equal(state, ResultWorkflowState.VALIDATED);
   });
 });

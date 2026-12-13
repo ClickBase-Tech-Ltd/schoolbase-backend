@@ -85,16 +85,14 @@ export class ResultsValidator {
       blockers.push(componentError);
     }
 
-    // VALIDATION 1.1: Ensure at least one result exists
+    // Missing result coverage is publishable after review; invalid saved data remains blocking.
     if (assessment.results.length === 0) {
-      const noResultsError: ValidationError = {
+      warnings.push({
         field: 'results',
-        message: 'Assessment has no recorded results yet',
-        severity: 'error',
+        message: 'No result rows have been recorded for this assessment.',
+        severity: 'warning',
         details: { expectedResults: true },
-      };
-      errors.push(noResultsError);
-      blockers.push(noResultsError);
+      });
     }
 
     // VALIDATION 2: Grading scale exists
@@ -216,7 +214,7 @@ export class ResultsValidator {
     if (missingSubjects.length > 0) {
       warnings.push({
         field: 'subjectCoverage',
-        message: `${missingSubjects.length} pupil-subject ${missingSubjects.length === 1 ? 'combination is' : 'combinations are'} not recorded. Missing core results and unconfirmed elective participation block publishing.`,
+        message: `${missingSubjects.length} pupil-subject ${missingSubjects.length === 1 ? 'combination is' : 'combinations are'} not recorded.`,
         severity: 'warning',
         details: {
           count: missingSubjects.length,
@@ -226,25 +224,21 @@ export class ResultsValidator {
     }
 
     if (missingCoreSubjects.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'subjectCoverage',
         message: `${missingCoreSubjects.length} required core subject result${missingCoreSubjects.length === 1 ? ' is' : 's are'} missing.`,
-        severity: 'error',
+        severity: 'warning',
         details: { count: missingCoreSubjects.length, samples: missingCoreSubjects.slice(0, 5) },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     if (unresolvedElectives.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'electiveParticipation',
         message: `Confirm whether ${unresolvedElectives.length} pupil-elective combination${unresolvedElectives.length === 1 ? '' : 's'} is taken or not taken.`,
-        severity: 'error',
+        severity: 'warning',
         details: { count: unresolvedElectives.length, samples: unresolvedElectives.slice(0, 5) },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     if (coreSubjectsMarkedNotTaken.length > 0) {
@@ -262,14 +256,12 @@ export class ResultsValidator {
       expectedPupilIds.has(result.pupilId) && result.participationStatus !== 'NOT_TAKING'
     );
 
-    if (activeRosterResults.length === 0) {
-      const error: ValidationError = {
+    if (activeRosterResults.length === 0 && assessment.results.length > 0) {
+      warnings.push({
         field: 'results',
-        message: 'No active students are currently enrolled in a subject with a recorded result.',
-        severity: 'error',
-      };
-      errors.push(error);
-      blockers.push(error);
+        message: 'No results are recorded for currently enrolled pupils in this assessment.',
+        severity: 'warning',
+      });
     }
 
     // Inactive pupils' saved rows are retained but no longer block a current assessment.
@@ -277,14 +269,12 @@ export class ResultsValidator {
       (r) => r.totalScore === null || r.totalScore === undefined
     );
     if (resultsWithoutTotals.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'totalScores',
         message: `Teachers still need to enter total scores for ${resultsWithoutTotals.length} result${resultsWithoutTotals.length === 1 ? '' : 's'}.`,
-        severity: 'error',
+        severity: 'warning',
         details: { count: resultsWithoutTotals.length },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     // VALIDATION 6: Grades assigned
@@ -292,14 +282,12 @@ export class ResultsValidator {
       (r) => r.grade === null || r.grade === undefined
     );
     if (resultsWithoutGrades.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'grades',
         message: `Teachers still need to assign grades for ${resultsWithoutGrades.length} result${resultsWithoutGrades.length === 1 ? '' : 's'}.`,
-        severity: 'error',
+        severity: 'warning',
         details: { count: resultsWithoutGrades.length },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     // VALIDATION 7: Positions calculated
@@ -309,14 +297,12 @@ export class ResultsValidator {
         (coreResultIds.has(r.id) && !r.classPosition)
     );
     if (resultsWithoutPositions.length > 0) {
-      const error: ValidationError = {
+      warnings.push({
         field: 'positions',
         message: `Positions are missing for ${resultsWithoutPositions.length} enrolled result${resultsWithoutPositions.length === 1 ? '' : 's'}.`,
-        severity: 'error',
+        severity: 'warning',
         details: { count: resultsWithoutPositions.length },
-      };
-      errors.push(error);
-      blockers.push(error);
+      });
     }
 
     // VALIDATION 8: Invalid scores block publishing.

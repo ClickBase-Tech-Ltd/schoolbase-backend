@@ -1,8 +1,8 @@
 /**
  * Results Workflow State Machine
  * 
- * Enforces strict lifecycle for result assessments.
- * Transitions are deterministic and enforced at domain layer.
+ * Tracks result assessment progress. Completeness warnings can be reviewed
+ * and accepted instead of requiring every intermediate calculation step.
  */
 
 export enum ResultWorkflowState {
@@ -17,7 +17,7 @@ export enum ResultWorkflowState {
   CONFIGURED = 'CONFIGURED',
 
   /**
-   * All scores entered for all students
+   * Scores have been entered for at least one result
    */
   SCORED = 'SCORED',
 
@@ -32,7 +32,7 @@ export enum ResultWorkflowState {
   POSITIONED = 'POSITIONED',
 
   /**
-   * Validation passed - all checks successful
+   * Validation passed; any completeness warnings were accepted for review
    */
   VALIDATED = 'VALIDATED',
 
@@ -57,14 +57,17 @@ export const WORKFLOW_TRANSITIONS: Record<ResultWorkflowState, ResultWorkflowSta
   ],
   [ResultWorkflowState.CONFIGURED]: [
     ResultWorkflowState.SCORED, // Scores entered
+    ResultWorkflowState.VALIDATED, // Admin accepts completeness warnings
     ResultWorkflowState.DRAFT, // Can revert to draft
   ],
   [ResultWorkflowState.SCORED]: [
     ResultWorkflowState.GRADED, // Calculate grades
+    ResultWorkflowState.VALIDATED, // Admin accepts completeness warnings
     ResultWorkflowState.CONFIGURED, // Revert if needed
   ],
   [ResultWorkflowState.GRADED]: [
     ResultWorkflowState.POSITIONED, // Calculate positions
+    ResultWorkflowState.VALIDATED, // Admin accepts completeness warnings
     ResultWorkflowState.SCORED, // Revert
   ],
   [ResultWorkflowState.POSITIONED]: [
