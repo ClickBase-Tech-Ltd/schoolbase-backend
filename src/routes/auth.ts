@@ -359,12 +359,26 @@ async function verifySessionRoute(req: Request, res: Response) {
     const schoolArchived = effectiveSchoolId
       ? Boolean(await prisma.school.findUnique({ where: { id: effectiveSchoolId }, select: { archivedAt: true } }).then((school) => school?.archivedAt))
       : false;
-    const isSchoolImpersonation = payload.sessionPurpose === 'SCHOOL_IMPERSONATION'
+    const isPlatformImpersonation = payload.sessionPurpose === 'SCHOOL_IMPERSONATION'
       && payload.role === 'SCHOOL_ADMIN'
       && activeUser?.role === 'PLATFORM_ADMIN'
       && activeUser.isActive
       && typeof payload.schoolId === 'string'
-      && await prisma.school.findUnique({ where: { id: payload.schoolId }, select: { id: true } });
+      && Boolean(await prisma.school.findUnique({ where: { id: payload.schoolId }, select: { id: true } }));
+    const isCountryImpersonation = payload.sessionPurpose === 'SCHOOL_IMPERSONATION'
+      && payload.role === 'SCHOOL_ADMIN'
+      && payload.impersonatedByRole === 'COUNTRY_REP'
+      && typeof payload.impersonatedByUserId === 'string'
+      && typeof payload.countryCode === 'string'
+      && activeUser?.role === 'COUNTRY_REP'
+      && activeUser.id === payload.impersonatedByUserId
+      && activeUser.countryCode === payload.countryCode
+      && typeof payload.schoolId === 'string'
+      && Boolean(await prisma.school.findUnique({
+        where: { id: payload.schoolId },
+        select: { id: true, country: true, archivedAt: true },
+      }).then((school) => school && !school.archivedAt && school.country === payload.countryCode));
+    const isSchoolImpersonation = Boolean(isPlatformImpersonation || isCountryImpersonation);
     if (!activeUser || !activeUser.isActive || schoolArchived || (!isSchoolImpersonation && (activeUser.role !== payload.role || (activeUser.schoolId || null) !== (typeof payload.schoolId === 'string' ? payload.schoolId : null) || (activeUser.role === 'COUNTRY_REP' && activeUser.countryCode !== payload.countryCode)))) {
       return res.status(401).json({ authenticated: false, error: 'Session is no longer active' });
     }

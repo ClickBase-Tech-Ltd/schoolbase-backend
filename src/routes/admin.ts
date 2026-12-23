@@ -1601,19 +1601,81 @@ router.post('/impersonate', async (req: Request, res: Response) => {
     const { payload } = await jwtVerify(token, secret());
     const schoolId = String((payload as any).schoolId || '');
     const purpose = String((payload as any).purpose || '');
-    const adminId = String((payload as any).adminId || 'platform-admin');
+    const adminId = String((payload as any).adminId || (payload as any).countryRepresentativeId || 'platform-admin');
 
-    if (!schoolId || purpose !== 'IMPERSONATION') {
+    if (!schoolId || !['IMPERSONATION', 'COUNTRY_IMPERSONATION'].includes(purpose)) {
       return res.status(400).json({ error: 'Invalid impersonation token.' });
+    }
+
+    const isCountryImpersonation = purpose === 'COUNTRY_IMPERSONATION';
+    if (purpose === 'COUNTRY_IMPERSONATION') {
+      const countryCode = String((payload as any).countryCode || '').trim().toUpperCase();
+      const representativeId = String((payload as any).countryRepresentativeId || '').trim();
+      const representativeName = String((payload as any).countryRepresentativeName || '').trim();
+      if (!countryCode || !representativeId) {
+        return res.status(400).json({ error: 'Invalid country impersonation token.' });
+      }
+
+      const [school, representative] = await Promise.all([
+        prisma.school.findUnique({
+          where: { id: schoolId },
+          select: { id: true, country: true, archivedAt: true },
+        }),
+        prisma.user.findUnique({
+          where: { id: representativeId },
+          select: { id: true, role: true, countryCode: true, isActive: true },
+        }),
+      ]);
+      if (!school || school.archivedAt) {
+        return res.status(409).json({ error: 'This school cannot be impersonated.' });
+      }
+      if (school.country !== countryCode) {
+        return res.status(403).json({ error: 'This school is outside the country representative assignment.' });
+      }
+      if (!representative || !representative.isActive || representative.role !== 'COUNTRY_REP' || representative.countryCode !== countryCode) {
+        return res.status(403).json({ error: 'Country representative impersonation is no longer authorised.' });
+      }
+
+      const countrySessionToken = await new SignJWT({
+        userId: representative.id,
+        role: 'SCHOOL_ADMIN',
+        email: 'country-representative@schoolbase.local',
+        name: representativeName || 'Country Representative Impersonator',
+        schoolId,
+        sessionPurpose: 'SCHOOL_IMPERSONATION',
+        impersonatedByRole: 'COUNTRY_REP',
+        impersonatedByUserId: representative.id,
+        countryCode,
+      })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(secret());
+
+      return res.json({
+        success: true,
+        token: countrySessionToken,
+        schoolId,
+      });
     }
 
     const sessionToken = await new SignJWT({
       userId: adminId,
       role: 'SCHOOL_ADMIN',
-      email: 'impersonation@schoolbase.local',
-      name: 'Platform Admin Impersonator',
+      email: isCountryImpersonation ? 'country-representative@schoolbase.local' : 'impersonation@schoolbase.local',
+      name: isCountryImpersonation
+        ? String((payload as any).countryRepresentativeName || 'Country Representative Impersonator')
+        : 'Platform Admin Impersonator',
       schoolId,
       sessionPurpose: 'SCHOOL_IMPERSONATION',
+      ...(isCountryImpersonation ? {
+        impersonatedByRole: 'COUNTRY_REP',
+        impersonatedByUserId: adminId,
+        countryCode: String((payload as any).countryCode || ''),
+      } : {
+        impersonatedByRole: 'PLATFORM_ADMIN',
+        impersonatedByUserId: adminId,
+      }),
     })
       .setProtectedHeader({ alg: 'HS256' })
       .setIssuedAt()

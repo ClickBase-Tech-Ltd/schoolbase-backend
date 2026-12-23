@@ -103,6 +103,13 @@ export async function requireSubscription(req: Request, res: Response, next: Nex
             console.log('[subscriptionGuard] Platform admin detected - bypassing guard');
             return next();
           }
+          if (
+            (payload as any).sessionPurpose === 'SCHOOL_IMPERSONATION'
+            && (payload as any).impersonatedByRole === 'COUNTRY_REP'
+          ) {
+            console.log('[subscriptionGuard] Country representative impersonation detected - bypassing guard');
+            return next();
+          }
           
           if ((payload as any).schoolId) tokenSchoolId = String((payload as any).schoolId);
         }
@@ -177,8 +184,16 @@ export function isSubscriptionExemptRequest(requestPath: string, method: string)
 }
 
 export async function requireTenantSubscription(req: Request, res: Response, next: NextFunction) {
-  const authenticated = (req as any).user as { schoolId?: string; role?: string; sessionPurpose?: string } | undefined;
-  if (authenticated?.role === 'PLATFORM_ADMIN') return next();
+  const authenticated = (req as any).user as {
+    schoolId?: string;
+    role?: string;
+    sessionPurpose?: string;
+    impersonatedByRole?: string;
+  } | undefined;
+  const isPlatformImpersonation = authenticated?.role === 'PLATFORM_ADMIN';
+  const isCountryImpersonation = authenticated?.sessionPurpose === 'SCHOOL_IMPERSONATION'
+    && authenticated.impersonatedByRole === 'COUNTRY_REP';
+  if (isPlatformImpersonation || isCountryImpersonation) return next();
 
   const schoolId = authenticated?.schoolId
     || (typeof req.params?.schoolId === 'string' ? req.params.schoolId : null)

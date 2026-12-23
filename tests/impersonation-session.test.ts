@@ -9,6 +9,8 @@ import { getSessionSecret } from '../src/services/security-config.js';
 const activeAdminId = randomUUID();
 const inactiveAdminId = randomUUID();
 const schoolAdminId = randomUUID();
+const countryRepId = randomUUID();
+const inactiveCountryRepId = randomUUID();
 const targetSchoolId = randomUUID();
 const missingSchoolId = randomUUID();
 const secret = getSessionSecret();
@@ -17,12 +19,14 @@ const database = {
     findUnique: async ({ where }: { where: { id: string } }) => {
       if (where.id === activeAdminId) return { id: activeAdminId, schoolId: null, role: 'PLATFORM_ADMIN', isActive: true };
       if (where.id === inactiveAdminId) return { id: inactiveAdminId, schoolId: null, role: 'PLATFORM_ADMIN', isActive: false };
-      if (where.id === schoolAdminId) return { id: schoolAdminId, schoolId: targetSchoolId, role: 'SCHOOL_ADMIN', isActive: true };
+      if (where.id === schoolAdminId) return { id: schoolAdminId, schoolId: targetSchoolId, role: 'SCHOOL_ADMIN', countryCode: null, isActive: true };
+      if (where.id === countryRepId) return { id: countryRepId, schoolId: null, role: 'COUNTRY_REP', countryCode: 'NG', isActive: true };
+      if (where.id === inactiveCountryRepId) return { id: inactiveCountryRepId, schoolId: null, role: 'COUNTRY_REP', countryCode: 'NG', isActive: false };
       return { id: where.id, schoolId: targetSchoolId, role: 'TEACHER', isActive: true };
     },
   },
   guardian: { findUnique: async () => null },
-  school: { findUnique: async ({ where }: { where: { id: string } }) => where.id === targetSchoolId ? { id: targetSchoolId } : null },
+  school: { findUnique: async ({ where }: { where: { id: string } }) => where.id === targetSchoolId ? { id: targetSchoolId, country: 'NG', archivedAt: null } : null },
 } as unknown as Pick<PrismaClient, 'user' | 'guardian' | 'school'>;
 
 async function issueToken(claims: Record<string, unknown>) {
@@ -93,6 +97,52 @@ describe('school impersonation session verification', () => {
       role: 'SCHOOL_ADMIN',
       schoolId: missingSchoolId,
       sessionPurpose: 'SCHOOL_IMPERSONATION',
+    });
+
+    const result = await authenticate(token);
+    assert.equal(result.statusCode, 401);
+    assert.equal(result.nextCalled, false);
+  });
+
+  it('accepts a delegated country-representative school session within the assigned country', async () => {
+    const token = await issueToken({
+      userId: countryRepId,
+      role: 'SCHOOL_ADMIN',
+      schoolId: targetSchoolId,
+      sessionPurpose: 'SCHOOL_IMPERSONATION',
+      impersonatedByRole: 'COUNTRY_REP',
+      impersonatedByUserId: countryRepId,
+      countryCode: 'NG',
+    });
+
+    assert.deepEqual(await authenticate(token), { statusCode: 200, responseBody: undefined, nextCalled: true });
+  });
+
+  it('rejects a country-representative session targeting a different country', async () => {
+    const token = await issueToken({
+      userId: countryRepId,
+      role: 'SCHOOL_ADMIN',
+      schoolId: targetSchoolId,
+      sessionPurpose: 'SCHOOL_IMPERSONATION',
+      impersonatedByRole: 'COUNTRY_REP',
+      impersonatedByUserId: countryRepId,
+      countryCode: 'GH',
+    });
+
+    const result = await authenticate(token);
+    assert.equal(result.statusCode, 401);
+    assert.equal(result.nextCalled, false);
+  });
+
+  it('rejects country-representative impersonation for an inactive representative', async () => {
+    const token = await issueToken({
+      userId: inactiveCountryRepId,
+      role: 'SCHOOL_ADMIN',
+      schoolId: targetSchoolId,
+      sessionPurpose: 'SCHOOL_IMPERSONATION',
+      impersonatedByRole: 'COUNTRY_REP',
+      impersonatedByUserId: inactiveCountryRepId,
+      countryCode: 'NG',
     });
 
     const result = await authenticate(token);

@@ -1,7 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { Prisma, PrismaClient, type SupportStatus } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { jwtVerify } from 'jose';
+import { jwtVerify, SignJWT } from 'jose';
 import { getSessionSecret } from '../services/security-config.js';
 import { buildSchoolSetupStatus } from '../services/onboarding.js';
 import { billingMarkets, type BillingMarketCode } from '../services/billing-markets.js';
@@ -254,6 +254,69 @@ const schoolWhere = (countryCode: BillingMarketCode, search = ''): Prisma.School
 });
 
 countryAdmin.use(authenticateCountryRepresentative);
+
+countryAdmin.post('/impersonate', async (req: CountryRepRequest, res: Response) => {
+  const representative = req.countryRepresentative!;
+  const schoolId = typeof req.body?.schoolId === 'string' ? req.body.schoolId.trim() : '';
+  if (!schoolId) return res.status(400).json({ error: 'A school ID is required.' });
+
+  try {
+    const school = await prisma.school.findUnique({
+      where: { id: schoolId },
+      select: { id: true, name: true, country: true, archivedAt: true },
+    });
+    if (!school) return res.status(404).json({ error: 'School not found.' });
+    if (school.archivedAt) return res.status(409).json({ error: 'Archived schools cannot be impersonated. Restore the school first.' });
+    if (school.country !== representative.countryCode) {
+      return res.status(403).json({ error: 'This school is outside your assigned country.' });
+    }
+
+    const handoffToken = await new SignJWT({
+      schoolId: school.id,
+      countryCode: representative.countryCode,
+      countryRepresentativeId: representative.userId,
+      countryRepresentativeName: representative.name,
+      purpose: 'COUNTRY_IMPERSONATION',
+    })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuedAt()
+      .setExpirationTime('1h')
+      .sign(sessionSecret());
+
+    await prisma.platformAuditLog.create({
+      data: {
+        schoolId: school.id,
+        userId: representative.userId,
+        event: 'COUNTRY_REP_IMPERSONATION_STARTED',
+        category: 'ACCESS',
+        action: 'country_representative.impersonated_school',
+        outcome: 'SUCCESS',
+        resourceType: 'School session',
+        resourceId: school.id,
+        summary: `Country representative started an assisted session for ${school.name}`,
+        actorRole: 'COUNTRY_REP',
+        details: JSON.stringify({
+          countryCode: representative.countryCode,
+          countryRepresentativeId: representative.userId,
+          countryRepresentativeName: representative.name,
+          schoolName: school.name,
+        }),
+      },
+    }).catch((error) => {
+      console.error('[country-admin] impersonation audit failed:', error);
+    });
+
+    return res.json({
+      success: true,
+      token: handoffToken,
+      schoolId: school.id,
+      redirectUrl: '/admin',
+    });
+  } catch (error) {
+    console.error('[country-admin] impersonation handoff failed:', error);
+    return res.status(500).json({ error: 'Unable to open this school.' });
+  }
+});
 
 countryAdmin.patch('/reminder-preferences', async (req: CountryRepRequest, res: Response) => {
   const enabled = req.body?.enabled;
