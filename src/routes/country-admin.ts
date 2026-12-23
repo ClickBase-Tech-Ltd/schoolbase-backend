@@ -1,5 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import { Prisma, PrismaClient, type SupportStatus } from '@prisma/client';
+import { Prisma, PrismaClient, type SupportPriority, type SupportStatus } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { jwtVerify, SignJWT } from 'jose';
 import { getSessionSecret } from '../services/security-config.js';
@@ -463,6 +463,7 @@ countryAdmin.get('/overview', async (req: CountryRepRequest, res: Response) => {
         return {
           id: school.id,
           name: school.name,
+          logoUrl: school.logoUrl,
           email: school.email,
           phone: school.phone,
           city: school.city,
@@ -1195,16 +1196,38 @@ countryAdmin.get('/support', async (req: CountryRepRequest, res: Response) => {
   const representative = req.countryRepresentative!;
   const page = Number.parseInt(String(req.query.page || '1'), 10);
   const limit = Number.parseInt(String(req.query.limit || '25'), 10);
+  const status = typeof req.query.status === 'string' ? req.query.status : '';
+  const priority = typeof req.query.priority === 'string' ? req.query.priority : '';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
   if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
     return res.status(400).json({ error: 'Invalid page or page size.' });
   }
-  const where: Prisma.SupportRequestWhereInput = {
+  if (status && !['OPEN', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER', 'RESOLVED'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid support status filter.' });
+  }
+  if (priority && !['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(priority)) {
+    return res.status(400).json({ error: 'Invalid support priority filter.' });
+  }
+  const countryWhere: Prisma.SupportRequestWhereInput = {
     school: { country: representative.countryCode },
     status: { not: 'CLOSED' },
   };
+  const where: Prisma.SupportRequestWhereInput = {
+    ...countryWhere,
+    ...(status ? { status: status as SupportStatus } : {}),
+    ...(priority ? { priority: priority as SupportPriority } : {}),
+    ...(search ? {
+      OR: [
+        { subject: { contains: search } },
+        { requesterName: { contains: search } },
+        { requesterEmail: { contains: search } },
+        { school: { name: { contains: search }, country: representative.countryCode } },
+      ],
+    } : {}),
+  };
 
   try {
-    const [requests, total] = await Promise.all([
+    const [requests, total, open, waiting, urgent, allRequests] = await Promise.all([
       prisma.supportRequest.findMany({
         where,
         select: {
@@ -1228,6 +1251,16 @@ countryAdmin.get('/support', async (req: CountryRepRequest, res: Response) => {
         take: limit,
       }),
       prisma.supportRequest.count({ where }),
+      prisma.supportRequest.count({ where: { ...countryWhere, status: { in: ['OPEN', 'IN_PROGRESS'] } } }),
+      prisma.supportRequest.count({ where: { ...countryWhere, status: 'WAITING_FOR_CUSTOMER' } }),
+      prisma.supportRequest.count({
+        where: {
+          ...countryWhere,
+          status: { in: ['OPEN', 'IN_PROGRESS', 'WAITING_FOR_CUSTOMER'] },
+          priority: { in: ['CRITICAL', 'HIGH'] },
+        },
+      }),
+      prisma.supportRequest.count({ where: countryWhere }),
     ]);
     return res.json({
       requests: requests.map((request) => ({
@@ -1236,6 +1269,7 @@ countryAdmin.get('/support', async (req: CountryRepRequest, res: Response) => {
         messages: undefined,
       })),
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      summary: { total: allRequests, open, waiting, urgent },
     });
   } catch (error) {
     console.error('[country-admin] support list failed:', error);
