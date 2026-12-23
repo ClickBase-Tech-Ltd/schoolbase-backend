@@ -146,6 +146,29 @@ export async function requireSubscription(req: Request, res: Response, next: Nex
   }
 }
 
+export function isSubscriptionExemptRequest(requestPath: string, method: string): boolean {
+  const path = String(requestPath || '').trim();
+  const normalizedMethod = String(method || 'GET').toUpperCase();
+  const allowlist = [
+    '/verify',
+    '/subscribe',
+    '/subscription/status',
+    '/subscription/receipts',
+    '/support',
+    '/paystack',
+    '/platform',
+    '/impersonate',
+    '/request-password-reset',
+    '/reset-password',
+  ];
+
+  if (normalizedMethod === 'OPTIONS') return true;
+
+  return allowlist.some((prefix) =>
+    path === prefix || path.startsWith(prefix + '/'),
+  );
+}
+
 export async function checkSubscriptionStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const token = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;

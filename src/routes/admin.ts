@@ -14,7 +14,7 @@ import { CommunicationRulesRegistry, DEFAULT_COMMUNICATION_RULES } from '../comm
 import { ResultsDomainService } from '../domain/results/ResultsDomainService.js';
 import { ResultsValidator } from '../domain/results/ResultsValidator.js';
 import requireActiveSubscription from '../middleware/subscriptionGuard.js';
-import { checkSubscription, requireSubscription } from '../middleware/subscriptionGuard.js';
+import { checkSubscription, isSubscriptionExemptRequest, requireSubscription } from '../middleware/subscriptionGuard.js';
 import { getNextAdmissionNo, normalizeAdmissionNo, reserveNextAdmissionNo, validateUniqueAdmissionNo } from '../services/student-admission.js';
 import { findCompletedAdmissionConversion } from '../services/admission-approval.js';
 import { findSchoolScopedAdmissionApplication } from '../services/admission-application-access.js';
@@ -815,36 +815,7 @@ async function resolveUserName(req: Request): Promise<string | null> {
 router.use(createAdminRouteAuthorization(verifyAuth));
 
 router.use((req: Request, res: Response, next: any) => {
-  const allowlist = [
-    '/verify',
-    '/settings',
-    '/settings/status',
-    '/settings/data',
-    '/logo/presign',
-    '/school-logo',
-    '/school-stamp',
-    '/school-signature',
-    '/school/',
-    '/subscribe',
-    '/subscription/status',
-    '/subscription/receipts',
-    '/impersonate',
-    '/request-password-reset',
-    '/reset-password',
-    '/paystack',
-    '/platform',
-  ];
-
-  // Allow exact or prefix matches for the allowlist
-  for (const prefix of allowlist) {
-    if (req.path === prefix || req.path.startsWith(prefix + '/') || req.path.startsWith(prefix)) {
-      return next();
-    }
-  }
-
-  // Allow read-only results access for school admins even if subscription is inactive.
-  // This keeps assessment pages visible while still protecting writes.
-  if (req.method === 'GET' && req.path.startsWith('/results')) {
+  if (isSubscriptionExemptRequest(req.path, req.method)) {
     return next();
   }
 
