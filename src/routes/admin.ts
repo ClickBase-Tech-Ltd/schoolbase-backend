@@ -40,6 +40,7 @@ import { createStaffAttendanceRouter } from './staff-attendance.js';
 import { buildInvoicePaymentCompareAndSet, matchesPaymentIdempotencyRequest, normalizePaymentIdempotencyKey, parsePositiveAmountMinor } from '../services/fee-payment-guard.js';
 import { buildFeeInvoiceIssuanceKey, normalizeFeeScheduleName } from '../services/fee-invoice-issuance.js';
 import { sumOutstandingInvoiceBalance } from '../services/invoice-balance.js';
+import { evaluateResultFeeAccess, evaluateResultFeeAccessForStudents } from '../services/result-access.js';
 import { buildFeePaymentJournalEntry } from '../services/accounting-posting.js';
 import { canTransitionAdmissionStatus, isAdmissionApprovalStatus, requiresAdmissionDecisionReason } from './admissions-utils.js';
 import { AdmissionDeliveryRetryStore } from '../services/admission-delivery-retry-store.js';
@@ -1843,6 +1844,9 @@ router.get('/settings', async (req: Request, res: Response) => {
         resultAccessPinType: true,
         resultAccessPinValidity: true,
         resultAccessAllowRegeneration: true,
+        resultFeeRestrictionEnabled: true,
+        resultFeeClearanceScope: true,
+        resultFeeAdminOverrideEnabled: true,
         paymentAccounts: {
           orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
         },
@@ -1889,6 +1893,11 @@ router.get('/settings', async (req: Request, res: Response) => {
           pinValidity: school.resultAccessPinValidity,
           allowRegeneration: school.resultAccessAllowRegeneration,
         },
+        resultFeeClearance: {
+          enabled: school.resultFeeRestrictionEnabled,
+          scope: school.resultFeeClearanceScope,
+          allowAdministrativeOverride: school.resultFeeAdminOverrideEnabled,
+        },
         paymentAccounts: school.paymentAccounts,
         hasPaystackPublic: Boolean(school.paystackPublicEncrypted),
         hasPaystackSecret: Boolean(school.paystackSecretEncrypted),
@@ -1897,6 +1906,49 @@ router.get('/settings', async (req: Request, res: Response) => {
   } catch (error) {
     console.error('Error fetching settings:', error);
     res.status(500).json({ error: 'Failed to fetch settings' });
+  }
+});
+
+// POST /api/admin/settings/result-fee-clearance - Save school result fee-clearance settings
+router.post('/settings/result-fee-clearance', async (req: Request, res: Response) => {
+  try {
+    const schoolId = await resolveSchoolId(req);
+    const userId = await resolveUserId(req);
+    if (!schoolId || !userId) return res.status(401).json({ error: 'Authenticated school administrator required.' });
+    if (!(await isSchoolAdmissionAdmin(req, schoolId))) return res.status(403).json({ error: 'SCHOOL_ADMIN_REQUIRED' });
+
+    const { enabled, scope, allowAdministrativeOverride } = req.body ?? {};
+    if (typeof enabled !== 'boolean' || typeof allowAdministrativeOverride !== 'boolean') {
+      return res.status(400).json({ error: 'Fee restriction and override settings must be boolean values.' });
+    }
+    if (!['CURRENT_TERM', 'CURRENT_TERM_AND_PREVIOUS'].includes(scope)) {
+      return res.status(400).json({ error: 'Choose a valid fee clearance scope.' });
+    }
+
+    const school = await prisma.school.update({
+      where: { id: schoolId },
+      data: {
+        resultFeeRestrictionEnabled: enabled,
+        resultFeeClearanceScope: scope,
+        resultFeeAdminOverrideEnabled: allowAdministrativeOverride,
+      },
+      select: {
+        resultFeeRestrictionEnabled: true,
+        resultFeeClearanceScope: true,
+        resultFeeAdminOverrideEnabled: true,
+      },
+    });
+
+    return res.json({
+      resultFeeClearance: {
+        enabled: school.resultFeeRestrictionEnabled,
+        scope: school.resultFeeClearanceScope,
+        allowAdministrativeOverride: school.resultFeeAdminOverrideEnabled,
+      },
+    });
+  } catch (error) {
+    console.error('Error saving result fee-clearance settings:', error);
+    return res.status(500).json({ error: 'Failed to save result fee-clearance settings.' });
   }
 });
 
@@ -2303,6 +2355,9 @@ router.get('/settings/data', async (req: Request, res: Response) => {
         resultAccessPinType: true,
         resultAccessPinValidity: true,
         resultAccessAllowRegeneration: true,
+        resultFeeRestrictionEnabled: true,
+        resultFeeClearanceScope: true,
+        resultFeeAdminOverrideEnabled: true,
         paymentAccounts: {
           where: { isActive: true },
           orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
@@ -2357,6 +2412,11 @@ router.get('/settings/data', async (req: Request, res: Response) => {
           pinType: school.resultAccessPinType,
           pinValidity: school.resultAccessPinValidity,
           allowRegeneration: school.resultAccessAllowRegeneration,
+        },
+        resultFeeClearance: {
+          enabled: school.resultFeeRestrictionEnabled,
+          scope: school.resultFeeClearanceScope,
+          allowAdministrativeOverride: school.resultFeeAdminOverrideEnabled,
         },
         paymentAccounts: school.paymentAccounts,
         paystackPublicKey:
@@ -9215,6 +9275,102 @@ router.get('/terms', async (req: Request, res: Response) => {
 });
 
 // GET /api/admin/results/{id} - Fetch single assessment with results
+router.post('/results/:assessmentId/access-overrides', async (req: Request, res: Response) => {
+  try {
+    const schoolId = await resolveSchoolId(req);
+    const userId = await resolveUserId(req);
+    if (!schoolId || !userId) return res.status(401).json({ error: 'Authenticated school administrator required.' });
+    if (!(await isSchoolAdmissionAdmin(req, schoolId))) return res.status(403).json({ error: 'SCHOOL_ADMIN_REQUIRED' });
+
+    const settings = await prisma.school.findUnique({
+      where: { id: schoolId },
+      select: { resultFeeRestrictionEnabled: true, resultFeeAdminOverrideEnabled: true },
+    });
+    if (!settings?.resultFeeRestrictionEnabled || !settings.resultFeeAdminOverrideEnabled) {
+      return res.status(403).json({ error: 'Administrative result overrides are not enabled for this school.' });
+    }
+
+    const studentId = String(req.body?.studentId ?? '').trim();
+    const reason = String(req.body?.reason ?? '').trim();
+    if (!studentId || reason.length < 5 || reason.length > 1000) {
+      return res.status(400).json({ error: 'Student and a reason between 5 and 1000 characters are required.' });
+    }
+
+    const [assessment, student, publishedResult] = await Promise.all([
+      prisma.assessment.findFirst({
+        where: { id: req.params.assessmentId, schoolId, status: 'PUBLISHED' },
+        select: { id: true, termId: true, term: { select: { academicYearId: true } } },
+      }),
+      prisma.pupil.findFirst({ where: { id: studentId, schoolId }, select: { id: true } }),
+      prisma.result.findFirst({
+        where: {
+          assessmentId: req.params.assessmentId,
+          pupilId: studentId,
+          publishedAt: { not: null },
+          deletedAt: null,
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (!assessment) return res.status(404).json({ error: 'Published assessment not found.' });
+    if (!student) return res.status(404).json({ error: 'Student not found for this school.' });
+    if (!publishedResult) return res.status(404).json({ error: 'Published result not found for this student.' });
+
+    const feeAccess = await evaluateResultFeeAccess(prisma, schoolId, studentId, assessment.termId);
+    if (feeAccess.status !== 'RESTRICTED_OUTSTANDING_FEES') {
+      return res.status(409).json({ error: 'An override is only available while the result is restricted due to outstanding fees.' });
+    }
+
+    const activeOverride = await prisma.resultAccessOverride.findFirst({
+      where: { schoolId, studentId, termId: assessment.termId, revokedAt: null },
+      select: { id: true },
+    });
+    if (activeOverride) return res.status(409).json({ error: 'An active override already exists for this student and term.' });
+
+    const override = await prisma.resultAccessOverride.create({
+      data: {
+        schoolId,
+        studentId,
+        academicYearId: assessment.term.academicYearId,
+        termId: assessment.termId,
+        administratorId: userId,
+        reason,
+      },
+      select: { id: true, studentId: true, academicYearId: true, termId: true, administratorId: true, reason: true, grantedAt: true },
+    });
+    return res.status(201).json({ override });
+  } catch (error) {
+    console.error('Error granting result access override:', error);
+    return res.status(500).json({ error: 'Failed to grant result access override.' });
+  }
+});
+
+router.delete('/results/access-overrides/:overrideId', async (req: Request, res: Response) => {
+  try {
+    const schoolId = await resolveSchoolId(req);
+    const userId = await resolveUserId(req);
+    if (!schoolId || !userId) return res.status(401).json({ error: 'Authenticated school administrator required.' });
+    if (!(await isSchoolAdmissionAdmin(req, schoolId))) return res.status(403).json({ error: 'SCHOOL_ADMIN_REQUIRED' });
+
+    const override = await prisma.resultAccessOverride.findFirst({
+      where: { id: req.params.overrideId, schoolId, revokedAt: null },
+      select: { id: true },
+    });
+    if (!override) return res.status(404).json({ error: 'Active result access override not found.' });
+
+    const revokeReason = String(req.body?.reason ?? '').trim();
+    const revoked = await prisma.resultAccessOverride.update({
+      where: { id: override.id },
+      data: { revokedAt: new Date(), revokedBy: userId, revokeReason: revokeReason || null },
+      select: { id: true, revokedAt: true, revokedBy: true, revokeReason: true },
+    });
+    return res.json({ override: revoked });
+  } catch (error) {
+    console.error('Error revoking result access override:', error);
+    return res.status(500).json({ error: 'Failed to revoke result access override.' });
+  }
+});
+
 router.get('/results/:id', async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
@@ -9278,6 +9434,23 @@ router.get('/results/:id', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Assessment not found' });
     }
 
+    const studentIds = [...new Set(assessment.results.map((result) => result.pupilId))];
+    const [feeAccessByStudent, activeOverrides, resultAccessSettings] = await Promise.all([
+      evaluateResultFeeAccessForStudents(prisma, schoolId, studentIds, assessment.termId),
+      prisma.resultAccessOverride.findMany({
+        where: { schoolId, termId: assessment.termId, studentId: { in: studentIds }, revokedAt: null },
+        select: { id: true, studentId: true, administratorId: true, reason: true, grantedAt: true },
+      }),
+      prisma.school.findUnique({
+        where: { id: schoolId },
+        select: { resultFeeRestrictionEnabled: true, resultFeeAdminOverrideEnabled: true, currency: true },
+      }),
+    ]);
+    const overrideByStudent = new Map(activeOverrides.map((override) => [override.studentId, override]));
+    const staffRole = (req as AuthenticatedRequest).user?.role ?? '';
+    const canViewFeeBalances = ['SCHOOL_ADMIN', 'BURSAR', 'PLATFORM_ADMIN'].includes(staffRole);
+    const canManageResultAccess = staffRole === 'SCHOOL_ADMIN' && await isSchoolAdmissionAdmin(req, schoolId);
+
     const participationClasses = await prisma.class.findMany({
       where: {
         schoolId,
@@ -9314,6 +9487,11 @@ router.get('/results/:id', async (req: Request, res: Response) => {
     const transformedResults = assessment.results.map((r) => ({
       ...r,
       totalScore: resolveStoredAssessmentTotal(assessment.componentData, r),
+      resultAccess: {
+        status: feeAccessByStudent.get(r.pupilId)?.status ?? 'ACCESSIBLE',
+        outstandingBalance: canViewFeeBalances ? feeAccessByStudent.get(r.pupilId)?.outstandingBalance ?? 0 : null,
+        activeOverride: overrideByStudent.get(r.pupilId) ?? null,
+      },
       pupil: {
         ...r.pupil,
         name: `${r.pupil.firstName} ${r.pupil.lastName}`.trim(),
@@ -9482,6 +9660,13 @@ router.get('/results/:id', async (req: Request, res: Response) => {
     res.json({
       ...assessment,
       publishedAt: fallbackPublishedAt,
+      resultAccessSettings: {
+        enabled: resultAccessSettings?.resultFeeRestrictionEnabled ?? false,
+        allowAdministrativeOverride: resultAccessSettings?.resultFeeAdminOverrideEnabled ?? false,
+        canManageOverrides: canManageResultAccess,
+        canViewFeeBalances,
+        currency: resultAccessSettings?.currency ?? 'NGN',
+      },
       results: transformedResults,
       participationClasses,
       thirdTermHistory,

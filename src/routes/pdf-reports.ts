@@ -4,6 +4,7 @@ import { jwtVerify } from 'jose';
 import PDFReportCardService from '../services/pdf-report-card.service.js';
 import { getSessionSecret } from '../services/security-config.js';
 import { resolveSchoolScope } from '../services/security-context.js';
+import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -21,18 +22,20 @@ function secret() {
   return getSessionSecret();
 }
 
-async function resolveSchoolContext(req: Request): Promise<{ schoolId: string | null; role: string | null }> {
+async function resolveSchoolContext(req: Request): Promise<{ schoolId: string | null; role: string | null; guardianId: string | null }> {
   const requestedSchoolId = (req.query.schoolId as string) || (req.headers['x-school-id'] as string) || (req.body as any)?.schoolId;
 
   const token = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;
   let authenticatedSchoolId: string | null = null;
   let authenticatedRole: string | null = null;
+  let guardianId: string | null = null;
 
   if (token) {
     try {
       const { payload } = await jwtVerify(token, secret());
       if (payload && typeof payload === 'object') {
         authenticatedRole = typeof payload.role === 'string' ? payload.role : null;
+        guardianId = typeof payload.guardianId === 'string' ? payload.guardianId : null;
         if ('schoolId' in payload && payload.schoolId) {
           authenticatedSchoolId = String((payload as any).schoolId);
         }
@@ -45,10 +48,10 @@ async function resolveSchoolContext(req: Request): Promise<{ schoolId: string | 
   const scope = resolveSchoolScope({ authenticatedSchoolId, authenticatedRole, requestedSchoolId });
   if (scope.rejected) {
     console.warn('[pdf-reports] Rejected cross-school scope request');
-    return { schoolId: null, role: authenticatedRole };
+    return { schoolId: null, role: authenticatedRole, guardianId };
   }
 
-  return { schoolId: scope.schoolId, role: authenticatedRole };
+  return { schoolId: scope.schoolId, role: authenticatedRole, guardianId };
 }
 
 /**
@@ -65,10 +68,13 @@ async function resolveSchoolContext(req: Request): Promise<{ schoolId: string | 
 router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
   try {
     const { assessmentId, pupilId } = req.params;
-    const { schoolId, role } = await resolveSchoolContext(req);
+    const { schoolId, role, guardianId } = await resolveSchoolContext(req);
 
     if (!schoolId || !assessmentId || !pupilId) {
       return res.status(403).json({ error: 'School scope verification failed' });
+    }
+    if (role === 'STUDENT') {
+      return res.status(403).json({ error: 'Use an approved result access channel.' });
     }
 
     // Get pupil for filename
@@ -83,6 +89,34 @@ router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
 
     if (!pupil || !assessment) {
       return res.status(404).json({ error: 'Student not found' });
+    }
+
+    if (role === 'PARENT') {
+      const guardianLink = guardianId
+        ? await prisma.guardianPupil.findFirst({
+          where: { guardianId, pupilId, guardian: { is: { schoolId } } },
+          select: { pupilId: true },
+        })
+        : null;
+      if (!guardianLink) return res.status(404).json({ error: 'Published result not found for this student' });
+
+      const publishedResult = await prisma.result.findFirst({
+        where: { assessmentId, pupilId, publishedAt: { not: null }, deletedAt: null },
+        select: { id: true },
+      });
+      if (assessment.status !== 'PUBLISHED' || !publishedResult) {
+        return res.status(404).json({ error: 'Published result not found for this student' });
+      }
+
+      const feeAccess = await evaluateResultFeeAccess(prisma, schoolId, pupilId, assessment.termId);
+      if (!feeAccess.allowed) {
+        return res.status(403).json({
+          code: 'RESULT_ACCESS_RESTRICTED',
+          error: 'RESULT_ACCESS_RESTRICTED',
+          message: RESTRICTED_RESULT_MESSAGE,
+          restricted: true,
+        });
+      }
     }
 
     const explicitSignatoryId = req.query.signatoryId as string | undefined;
@@ -127,6 +161,9 @@ router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });
     }
+    if (role === 'PARENT' || role === 'STUDENT') {
+      return res.status(403).json({ error: 'Staff access required for bulk report-card PDFs.' });
+    }
 
     const explicitSignatoryId = req.query.signatoryId as string | undefined;
     const explicitSignatoryMode = (req.query.signatoryMode as string | undefined) ?? null;
@@ -157,10 +194,13 @@ router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
 router.get('/ranking/:assessmentId', async (req: Request, res: Response) => {
   try {
     const { assessmentId } = req.params;
-    const { schoolId } = await resolveSchoolContext(req);
+    const { schoolId, role } = await resolveSchoolContext(req);
 
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });
+    }
+    if (role === 'PARENT' || role === 'STUDENT') {
+      return res.status(403).json({ error: 'Staff access required for ranking PDFs.' });
     }
 
     const pdfBytes = await pdfService.generateClassRankingPDF(

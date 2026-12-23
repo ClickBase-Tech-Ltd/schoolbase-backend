@@ -182,6 +182,10 @@ model School {
   resultAccessPinType           String              @default("NONE")
   resultAccessPinValidity       String              @default("TERM")
   resultAccessAllowRegeneration Boolean             @default(false)
+  resultFeeRestrictionEnabled   Boolean             @default(false)
+  resultFeeClearanceScope       String              @default("CURRENT_TERM")
+  resultFeeAdminOverrideEnabled Boolean             @default(false)
+  resultAccessOverrides         ResultAccessOverride[]
   timetableConfigs              TimetableConfig[]
   timetableEntries              TimetableEntry[]
   activities                    SchoolActivity[]
@@ -335,6 +339,7 @@ model AcademicYear {
   competitionChallenges CompetitionChallenge[]
   competitionAttempts   CompetitionChallengeAttempt[]
   terms                 Term[]
+  resultAccessOverrides ResultAccessOverride[]
 
   @@unique([schoolId, name])
   @@index([schoolId], map: "AcademicYear_schoolId_fkey")
@@ -356,6 +361,7 @@ model Term {
   resultSheets            ResultSheet[]
   historicalTermTotals    HistoricalTermTotal[]
   resultPins              ResultPin[]
+  resultAccessOverrides   ResultAccessOverride[]
   announcements           Announcement[]
   timetableConfigs        TimetableConfig[]
   competitionChallenges   CompetitionChallenge[]
@@ -599,6 +605,7 @@ model Pupil {
   results                           Result[]
   historicalTermTotals              HistoricalTermTotal[]
   resultPins                        ResultPin[]
+  resultAccessOverrides             ResultAccessOverride[]
   studentFeeAdjustments             StudentFeeAdjustment[]
   idCardIssuances                   IdCardIssuance[]
   competitionAccount                CompetitionPupilAccount?           @relation("CompetitionPupilAccountPupil")
@@ -1229,6 +1236,27 @@ model CompetitionTournamentSchool {
 
   @@unique([tournamentId, schoolId])
   @@index([schoolId, status])
+}
+
+model ResultAccessOverride {
+  id             String       @id @default(cuid())
+  schoolId       String
+  studentId      String
+  academicYearId String
+  termId         String
+  administratorId String
+  reason         String       @db.VarChar(1000)
+  grantedAt      DateTime     @default(now())
+  revokedAt      DateTime?
+  revokedBy      String?
+  revokeReason   String?      @db.VarChar(1000)
+  school         School       @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student        Pupil        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  academicYear   AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  term           Term         @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  @@index([schoolId, studentId, termId, revokedAt])
+  @@index([academicYearId])
 }
 
 model CompetitionTournamentParticipant {

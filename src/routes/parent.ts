@@ -16,6 +16,7 @@ import {
   InvalidFinancingApplicationScopeError,
 } from '../services/financing-applications.js';
 import { isTuitionFinancingEnabled } from '../services/tuition-financing-feature-gate.js';
+import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 const router = Router();
 const prisma = new PrismaClient() as PrismaClient & {
@@ -928,6 +929,18 @@ router.get('/results', async (req: Request, res: Response) => {
     } else {
       selectedTerm = assessments.find((assessment) => assessment.term?.id === effectiveTermId)?.term || null;
       filteredAssessments = assessments.filter((assessment) => assessment.term?.id === effectiveTermId);
+    }
+
+    const feeAccessChecks = await Promise.all(filteredAssessments
+      .filter((assessment) => assessment.results.length > 0)
+      .map((assessment) => evaluateResultFeeAccess(prisma, child.class!.schoolId, childId, assessment.termId)));
+    if (feeAccessChecks.some((access) => !access.allowed)) {
+      return res.status(403).json({
+        code: 'RESULT_ACCESS_RESTRICTED',
+        error: 'RESULT_ACCESS_RESTRICTED',
+        message: RESTRICTED_RESULT_MESSAGE,
+        restricted: true,
+      });
     }
 
     // Transform results - flatten assessment results into subjects

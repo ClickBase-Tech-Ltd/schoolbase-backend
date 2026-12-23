@@ -537,6 +537,18 @@ router.get('/assessment/:assessmentId', async (req: Request, res: Response) => {
       });
     }
 
+    const sessionToken = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;
+    if (sessionToken) {
+      try {
+        const { payload } = await jwtVerify(sessionToken, secret());
+        if ((payload as any).role === 'PARENT' || (payload as any).role === 'STUDENT') {
+          return res.status(403).json({ error: 'Use the parent result access channel for published results.' });
+        }
+      } catch {
+        return res.status(403).json({ error: 'Authenticated staff access required.' });
+      }
+    }
+
     // Ensure unpublished assessments are only accessible to staff
     const assessment = await prisma.assessment.findFirst({ where: { id: assessmentId, schoolId }, select: { status: true } });
     if (!assessment) {

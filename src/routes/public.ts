@@ -22,6 +22,7 @@ import { getActivePlacementAds, isValidLandingUrl, normalizePlacementType } from
 import { sendAdvertiserApplicationNotification, sendAdvertiserStatusEmail } from '../services/email.js';
 import { whatsappDeliveryStore } from '../services/whatsapp-delivery-store.js';
 import { AdmissionDeliveryRetryStore } from '../services/admission-delivery-retry-store.js';
+import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 type PublicAdmissionsSchool = {
   id: string;
@@ -1155,6 +1156,16 @@ router.post('/results/check/pdf', async (req: Request, res: Response) => {
       }
     }
 
+    const feeAccess = await evaluateResultFeeAccess(prisma, school.id, pupil.id, assessment.termId);
+    if (!feeAccess.allowed) {
+      return res.status(403).json({
+        code: 'RESULT_ACCESS_RESTRICTED',
+        error: 'RESULT_ACCESS_RESTRICTED',
+        message: RESTRICTED_RESULT_MESSAGE,
+        restricted: true,
+      });
+    }
+
     const pdf = await pdfReportCardService.generateReportCardPDF(
       assessment.id,
       pupil.id,
@@ -1264,6 +1275,19 @@ router.post('/results/check', async (req: Request, res: Response) => {
           { createdAt: 'desc' },
         ],
       });
+
+      const feeAccessChecks = await Promise.all(assessments
+        .filter((assessment) => assessment.results.length > 0)
+        .map((assessment) => evaluateResultFeeAccess(prisma, school.id, pupil.id, assessment.termId)));
+      if (feeAccessChecks.some((access) => !access.allowed)) {
+        return res.status(403).json({
+          code: 'RESULT_ACCESS_RESTRICTED',
+          error: 'RESULT_ACCESS_RESTRICTED',
+          message: RESTRICTED_RESULT_MESSAGE,
+          restricted: true,
+          requiresPin: false,
+        });
+      }
 
       const resultPayload = assessments.map((assessment) => {
         const result = assessment.results[0];
@@ -1432,6 +1456,19 @@ router.post('/results/check', async (req: Request, res: Response) => {
         { createdAt: 'desc' },
       ],
     });
+
+    const feeAccessChecks = await Promise.all(assessments
+      .filter((assessment) => assessment.results.length > 0)
+      .map((assessment) => evaluateResultFeeAccess(prisma, school.id, pupil.id, assessment.termId)));
+    if (feeAccessChecks.some((access) => !access.allowed)) {
+      return res.status(403).json({
+        code: 'RESULT_ACCESS_RESTRICTED',
+        error: 'RESULT_ACCESS_RESTRICTED',
+        message: RESTRICTED_RESULT_MESSAGE,
+        restricted: true,
+        requiresPin: false,
+      });
+    }
 
     const resultPayload = assessments.map((assessment) => {
       const result = assessment.results[0];
