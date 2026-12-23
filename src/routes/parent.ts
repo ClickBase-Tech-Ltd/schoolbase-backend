@@ -16,6 +16,7 @@ import {
   InvalidFinancingApplicationScopeError,
 } from '../services/financing-applications.js';
 import { isTuitionFinancingEnabled } from '../services/tuition-financing-feature-gate.js';
+import { checkSubscription, requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 const router = Router();
@@ -26,7 +27,11 @@ const prisma = new PrismaClient() as PrismaClient & {
 
 router.use((req, res, next) => {
   if (req.method === 'POST' && (req.path === '/login' || req.path === '/verify')) return next();
-  verifyAuth(req as AuthenticatedRequest, res, () => requireParent(req as AuthenticatedRequest, res, next));
+  verifyAuth(req as AuthenticatedRequest, res, () =>
+    requireParent(req as AuthenticatedRequest, res, () =>
+      requireTenantSubscription(req as AuthenticatedRequest, res, next),
+    ),
+  );
 });
 
 function secret() {
@@ -206,6 +211,16 @@ router.post('/login', async (req: Request, res: Response) => {
       }
 
       if (guardianRecord) {
+        const subscription = await checkSubscription(matchedPupil?.schoolId ?? guardianRecord.schoolId);
+        if (!subscription.isActive) {
+          return res.status(403).json({
+            error: 'School subscription suspended',
+            reason: subscription.reason,
+            code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+            school: subscription.school,
+          });
+        }
+
         const familyPhone = guardianRecord.whatsapp || guardianRecord.phone || phone;
         const familyPhones = buildLoginPhoneCandidates(familyPhone, country);
         const familyGuardians = await prisma.guardian.findMany({
@@ -262,6 +277,16 @@ router.post('/login', async (req: Request, res: Response) => {
     let guardian = guardians[0];
     const sameSchoolGuardians = guardians.filter((item) => item.schoolId === guardian.schoolId);
 
+    const subscription = await checkSubscription(guardian.schoolId);
+    if (!subscription.isActive) {
+      return res.status(403).json({
+        error: 'School subscription suspended',
+        reason: subscription.reason,
+        code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+        school: subscription.school,
+      });
+    }
+
     if (inputAdm) {
       const matchingGuardian = sameSchoolGuardians.find((candidate) => candidate.pupils.some((gp) => {
         const stored = gp.pupil.admissionNo ?? '';
@@ -312,6 +337,19 @@ router.post('/verify', async (req: Request, res: Response) => {
     const data = payload as any;
     if (data.role !== 'PARENT' || typeof data.guardianId !== 'string' || !data.guardianId) {
       return res.json({ authenticated: false });
+    }
+
+    if (typeof data.schoolId === 'string' && data.schoolId) {
+      const subscription = await checkSubscription(data.schoolId);
+      if (!subscription.isActive) {
+        return res.status(403).json({
+          authenticated: false,
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
     }
 
     return res.json({

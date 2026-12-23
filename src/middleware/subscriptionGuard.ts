@@ -176,6 +176,37 @@ export function isSubscriptionExemptRequest(requestPath: string, method: string)
   return isExemptPath || isReadOnlySchoolProfile || isReadOnlyAdmissionsNotification;
 }
 
+export async function requireTenantSubscription(req: Request, res: Response, next: NextFunction) {
+  const authenticated = (req as any).user as { schoolId?: string; role?: string; sessionPurpose?: string } | undefined;
+  if (authenticated?.role === 'PLATFORM_ADMIN') return next();
+
+  const schoolId = authenticated?.schoolId
+    || (typeof req.params?.schoolId === 'string' ? req.params.schoolId : null)
+    || (typeof req.query?.schoolId === 'string' ? req.query.schoolId : null)
+    || (typeof req.headers['x-school-id'] === 'string' ? req.headers['x-school-id'] : null)
+    || (typeof req.body?.schoolId === 'string' ? req.body.schoolId : null);
+
+  if (!schoolId) {
+    return res.status(400).json({
+      error: 'School scope required',
+      code: 'SCHOOL_SCOPE_REQUIRED',
+    });
+  }
+
+  const check = await checkSubscription(schoolId);
+  if (!check.isActive) {
+    return res.status(403).json({
+      error: 'School subscription suspended',
+      reason: check.reason,
+      code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+      school: check.school,
+    });
+  }
+
+  (req as any).subscriptionCheck = check;
+  return next();
+}
+
 export async function checkSubscriptionStatus(req: Request, res: Response, next: NextFunction) {
   try {
     const token = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;

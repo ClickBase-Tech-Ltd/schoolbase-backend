@@ -12,6 +12,7 @@ import { buildBankChargeJournalLines, canApproveStatement, canPrepareStatement, 
 import { buildCashbookCsv } from '../services/cashbook-csv.js';
 import { buildSchoolDateRange } from '../services/school-date-range.js';
 import { isTuitionFinancingEnabled } from '../services/tuition-financing-feature-gate.js';
+import { requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 import {
   FinancingFeatureDisabledError,
   InvalidManualFinancingSettlementError,
@@ -171,6 +172,7 @@ async function resolveFeeInvoicesForAcademicContext(schoolId: string, academicYe
 // Middleware: Apply to all routes
 router.use(verifyAuth);
 router.use(requireBursar);
+router.use(requireTenantSubscription);
 
 router.get('/financing', async (req: AuthenticatedRequest, res: Response) => {
   try {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { verifyAuth, type AuthenticatedRequest } from '../middleware/roleAuth.js';
 import { reserveNextStaffNumber } from '../services/staff-number.js';
+import { requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 
 const prisma = new PrismaClient();
 const profilePhotoDirectory = path.join(process.cwd(), 'uploads', 'photos');
@@ -23,6 +24,7 @@ type StaffProfileDatabase = Pick<PrismaClient, 'user' | 'employeeProfile' | 'sch
 export function createStaffRouter(database: StaffProfileDatabase, authenticate: RequestHandler = verifyAuth) {
 const router = Router();
 router.use(authenticate);
+router.use(requireTenantSubscription);
 
 router.get('/school', async (req: AuthenticatedRequest, res: Response) => {
   const user = req.user;

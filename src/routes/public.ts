@@ -22,6 +22,7 @@ import { getActivePlacementAds, isValidLandingUrl, normalizePlacementType } from
 import { sendAdvertiserApplicationNotification, sendAdvertiserStatusEmail } from '../services/email.js';
 import { whatsappDeliveryStore } from '../services/whatsapp-delivery-store.js';
 import { AdmissionDeliveryRetryStore } from '../services/admission-delivery-retry-store.js';
+import { checkSubscription } from '../middleware/subscriptionGuard.js';
 import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 type PublicAdmissionsSchool = {
@@ -573,6 +574,28 @@ const publicUpload = multer({
   limits: { fileSize: 4 * 1024 * 1024 },
 });
 
+async function enforcePublicSchoolSubscription(schoolSlug: string, res: Response): Promise<boolean> {
+  const school = await prisma.school.findUnique({
+    where: { slug: schoolSlug },
+    select: { id: true },
+  });
+  if (!school) {
+    res.status(404).json({ error: 'School not found' });
+    return false;
+  }
+
+  const subscription = await checkSubscription(school.id);
+  if (!subscription.isActive) {
+    res.status(403).json({
+      error: 'School subscription suspended',
+      reason: subscription.reason,
+      code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+      school: subscription.school,
+    });
+  }
+  return subscription.isActive;
+}
+
 export async function resolveSchoolForPublicResultCheck(prismaClient: PrismaClient, schoolCode: string) {
   const normalizedInput = String(schoolCode ?? '').trim();
   const compactInput = normalizedInput.replace(/\s+/g, ' ').trim();
@@ -660,6 +683,16 @@ router.get('/admissions/:schoolSlug/settings', async (req: Request, res: Respons
 
     if (!school) {
       return res.status(404).json({ error: 'School not found' });
+    }
+
+    const subscription = await checkSubscription(school.id);
+    if (!subscription.isActive) {
+      return res.status(403).json({
+        error: 'School subscription suspended',
+        reason: subscription.reason,
+        code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+        school: subscription.school,
+      });
     }
 
     const requirements = (school.admissionsRequirements ?? '')
@@ -770,6 +803,16 @@ router.post('/admissions', (req: Request, res: Response, next: any) => {
 
     if (!school) {
       return res.status(404).json({ error: 'School not found' });
+    }
+
+    const subscription = await checkSubscription(school.id);
+    if (!subscription.isActive) {
+      return res.status(403).json({
+        error: 'School subscription suspended',
+        reason: subscription.reason,
+        code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+        school: subscription.school,
+      });
     }
 
     const now = new Date();
@@ -975,6 +1018,8 @@ router.post('/admissions/status/reply', async (req: Request, res: Response) => {
     if (!schoolSlug || !statusToken || statusToken.length < 32 || statusToken.length > 256) {
       return res.status(400).json({ error: 'A valid application access token is required' });
     }
+    if (!await enforcePublicSchoolSubscription(schoolSlug, res)) return;
+
     const result = await submitPublicAdmissionReply(prisma, {
       schoolSlug,
       token: statusToken,
@@ -996,6 +1041,8 @@ router.post('/admissions/status', async (req: Request, res: Response) => {
     if (!schoolSlug || !statusToken || statusToken.length < 32 || statusToken.length > 256) {
       return res.status(400).json({ error: 'School slug and a valid application access token are required' });
     }
+
+    if (!await enforcePublicSchoolSubscription(schoolSlug, res)) return;
 
     const result = await getPublicAdmissionStatus(prisma, schoolSlug, statusToken);
     if (result === null) {
@@ -1085,6 +1132,17 @@ router.post('/results/check/pdf', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'School not found for the provided school code' });
     }
     setAuditSchoolId(school.id);
+
+    const subscription = await checkSubscription(school.id);
+    if (!subscription.isActive) {
+      return res.status(403).json({
+        error: 'School subscription suspended',
+        reason: subscription.reason,
+        code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+        school: subscription.school,
+      });
+    }
+
     if (school.resultAccessMode === 'PARENT_PORTAL_ONLY') {
       return res.status(403).json({ error: 'This school only allows parent-portal result access' });
     }
@@ -1210,6 +1268,16 @@ router.post('/results/check', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'School not found for the provided school code' });
     }
     setAuditSchoolId(school.id);
+
+    const subscription = await checkSubscription(school.id);
+    if (!subscription.isActive) {
+      return res.status(403).json({
+        error: 'School subscription suspended',
+        reason: subscription.reason,
+        code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+        school: subscription.school,
+      });
+    }
 
     const pinAccessEnabled = Boolean(school.resultAccessPinEnabled);
     const mode = school.resultAccessMode || 'NONE';

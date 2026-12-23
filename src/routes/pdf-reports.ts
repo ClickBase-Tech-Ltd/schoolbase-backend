@@ -5,6 +5,7 @@ import PDFReportCardService from '../services/pdf-report-card.service.js';
 import { getSessionSecret } from '../services/security-config.js';
 import { resolveSchoolScope } from '../services/security-context.js';
 import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
+import { checkSubscription } from '../middleware/subscriptionGuard.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -91,6 +92,18 @@ router.get('/:assessmentId/:pupilId', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Student not found' });
     }
 
+    if (role !== 'PLATFORM_ADMIN') {
+      const subscription = await checkSubscription(schoolId);
+      if (!subscription.isActive) {
+        return res.status(403).json({
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
+    }
+
     if (role === 'PARENT') {
       const guardianLink = guardianId
         ? await prisma.guardianPupil.findFirst({
@@ -161,6 +174,19 @@ router.get('/bulk/:assessmentId', async (req: Request, res: Response) => {
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });
     }
+
+    if (role !== 'PLATFORM_ADMIN') {
+      const subscription = await checkSubscription(schoolId);
+      if (!subscription.isActive) {
+        return res.status(403).json({
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
+    }
+
     if (role === 'PARENT' || role === 'STUDENT') {
       return res.status(403).json({ error: 'Staff access required for bulk report-card PDFs.' });
     }
@@ -199,6 +225,19 @@ router.get('/ranking/:assessmentId', async (req: Request, res: Response) => {
     if (!schoolId || !assessmentId) {
       return res.status(403).json({ error: 'School scope verification failed' });
     }
+
+    if (role !== 'PLATFORM_ADMIN') {
+      const subscription = await checkSubscription(schoolId);
+      if (!subscription.isActive) {
+        return res.status(403).json({
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
+    }
+
     if (role === 'PARENT' || role === 'STUDENT') {
       return res.status(403).json({ error: 'Staff access required for ranking PDFs.' });
     }

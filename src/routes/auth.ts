@@ -8,6 +8,7 @@ import { allowSignupOtpRequest, verifyClientIpAssertion } from '../services/sign
 import { recordActivity } from '../middleware/activityAudit.js';
 import { getSessionSecret } from '../services/security-config.js';
 import { billingMarkets } from '../services/billing-markets.js';
+import { checkSubscription } from '../middleware/subscriptionGuard.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -256,6 +257,19 @@ async function handleSchoolLogin(req: Request, res: Response) {
       });
     }
 
+    if (!hasPlatformRole && !isCountryRepresentative && user.schoolId) {
+      const subscription = await checkSubscription(user.schoolId);
+      if (!subscription.isActive) {
+        await recordActivity({ event: 'LOGIN_FAILED', details: loginDetails(email, 'failed: subscription suspended'), userId: user.id, schoolId: user.schoolId }).catch(() => {});
+        return res.status(403).json({
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
+    }
+
     // Create JWT token (with schoolId for school users, null for platform admin)
     const token = await new SignJWT({
       userId: user.id,
@@ -369,6 +383,19 @@ async function verifySessionRoute(req: Request, res: Response) {
       }
     } catch (err) {
       console.error('[AUTH] Failed to fetch school info for verify:', err);
+    }
+
+    if (effectiveSchoolId && !isSchoolImpersonation && activeUser.role !== 'COUNTRY_REP') {
+      const subscription = await checkSubscription(effectiveSchoolId);
+      if (!subscription.isActive) {
+        return res.status(403).json({
+          authenticated: false,
+          error: 'School subscription suspended',
+          reason: subscription.reason,
+          code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+          school: subscription.school,
+        });
+      }
     }
 
     return res.json({

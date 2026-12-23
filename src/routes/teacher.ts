@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { verifyAuth, requireTeacher, AuthenticatedRequest } from '../middleware/roleAuth.js';
 import { filterActiveStudents, isStudentCurrentlyEnrolled } from '../services/student-lifecycle.js';
+import { requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 import ResultsEngineService from '../services/results-engine.service.js';
 import {
   normalizeTeacherAssessmentScores,
@@ -16,6 +17,7 @@ const resultsEngine = new ResultsEngineService(prisma);
 // Apply authentication middleware to all teacher routes
 router.use(verifyAuth);
 router.use(requireTeacher);
+router.use(requireTenantSubscription);
 
 router.get('/school', async (req: AuthenticatedRequest, res) => {
   try {

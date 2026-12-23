@@ -6,10 +6,38 @@ import { resolveStoredAssessmentTotal } from '../services/result-score-calculati
 import { getSessionSecret } from '../services/security-config.js';
 import { resolveSchoolScope } from '../services/security-context.js';
 import { isStudentCurrentlyEnrolled } from '../services/student-lifecycle.js';
+import { checkSubscription } from '../middleware/subscriptionGuard.js';
 
 const router = Router();
 const prisma = new PrismaClient();
 const resultsDomain = new ResultsDomainService(prisma);
+
+router.use(async (req: Request, res: Response, next: any) => {
+  const schoolId = await resolveSchoolId(req);
+  if (!schoolId) return res.status(403).json({ error: 'SCHOOL_SCOPE_REQUIRED' });
+
+  const token = req.cookies?.schoolbase_session || req.cookies?.schoolbase_staff || req.cookies?.staff_session;
+  if (token) {
+    try {
+      const { payload } = await jwtVerify(token, secret());
+      if ((payload as any).role === 'PLATFORM_ADMIN') return next();
+    } catch {
+      return res.status(401).json({ error: 'Invalid authentication session' });
+    }
+  }
+
+  const subscription = await checkSubscription(schoolId);
+  if (!subscription.isActive) {
+    return res.status(403).json({
+      error: 'School subscription suspended',
+      reason: subscription.reason,
+      code: 'SCHOOL_SUBSCRIPTION_SUSPENDED',
+      school: subscription.school,
+    });
+  }
+
+  return next();
+});
 
 function secret() {
   return getSessionSecret();

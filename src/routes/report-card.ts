@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import ReportCardService from '../services/report-card.service.js';
 import { verifyAuth, AuthenticatedRequest } from '../middleware/roleAuth.js';
 import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
+import { requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -20,6 +21,7 @@ const reportCardService = new ReportCardService(prisma);
 
 // Apply authentication middleware to all routes
 router.use(verifyAuth);
+router.use(requireTenantSubscription);
 
 // GET /api/report-cards/:assessmentId/:pupilId
 // Get report card for a specific student
