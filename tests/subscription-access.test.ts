@@ -12,12 +12,20 @@ test('subscription enforcement allows only identity, recovery, support, and paym
   assert.equal(isSubscriptionExemptRequest('/impersonate', 'POST'), true);
 });
 
-test('school profile, settings, and result routes require an active subscription', () => {
-  assert.equal(isSubscriptionExemptRequest('/school/school-1', 'GET'), false);
+test('billing recovery reads can access school and subscription profile data', () => {
+  assert.equal(isSubscriptionExemptRequest('/school/school-1', 'GET'), true);
+  assert.equal(isSubscriptionExemptRequest('/school/school-1/setup-status', 'GET'), true);
+  assert.equal(isSubscriptionExemptRequest('/subscription/status', 'GET'), true);
+  assert.equal(isSubscriptionExemptRequest('/admissions/notifications', 'GET'), true);
+});
+
+test('settings and operational result routes require an active subscription', () => {
   assert.equal(isSubscriptionExemptRequest('/settings/data', 'GET'), false);
   assert.equal(isSubscriptionExemptRequest('/results/data', 'GET'), false);
   assert.equal(isSubscriptionExemptRequest('/results/assessment-1', 'GET'), false);
   assert.equal(isSubscriptionExemptRequest('/students/data', 'GET'), false);
+  assert.equal(isSubscriptionExemptRequest('/school/school-1', 'PATCH'), false);
+  assert.equal(isSubscriptionExemptRequest('/admissions/notifications/application-1/read', 'PATCH'), false);
 });
 
 test('similar route names without a path boundary remain protected', () => {

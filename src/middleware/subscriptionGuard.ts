@@ -164,9 +164,16 @@ export function isSubscriptionExemptRequest(requestPath: string, method: string)
 
   if (normalizedMethod === 'OPTIONS') return true;
 
-  return allowlist.some((prefix) =>
+  const isExemptPath = allowlist.some((prefix) =>
     path === prefix || path.startsWith(prefix + '/'),
   );
+
+  const isReadOnlySchoolProfile = normalizedMethod === 'GET'
+    && (path === '/school' || path.startsWith('/school/'));
+  const isReadOnlyAdmissionsNotification = normalizedMethod === 'GET'
+    && (path === '/admissions/notifications' || path.startsWith('/admissions/notifications/'));
+
+  return isExemptPath || isReadOnlySchoolProfile || isReadOnlyAdmissionsNotification;
 }
 
 export async function checkSubscriptionStatus(req: Request, res: Response, next: NextFunction) {
