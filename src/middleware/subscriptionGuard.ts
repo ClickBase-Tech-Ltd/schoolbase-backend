@@ -183,6 +183,12 @@ export function isSubscriptionExemptRequest(requestPath: string, method: string)
   return isExemptPath || isReadOnlySchoolProfile || isReadOnlyAdmissionsNotification;
 }
 
+export function isParentAuthenticationRoute(requestPath: string, method: string): boolean {
+  const path = String(requestPath || '').trim();
+  const normalizedMethod = String(method || 'GET').toUpperCase();
+  return normalizedMethod === 'POST' && (path === '/login' || path === '/verify');
+}
+
 export async function requireTenantSubscription(req: Request, res: Response, next: NextFunction) {
   const authenticated = (req as any).user as {
     schoolId?: string;

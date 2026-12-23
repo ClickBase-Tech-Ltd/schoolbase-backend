@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSubscriptionExemptRequest } from '../src/middleware/subscriptionGuard.js';
+import {
+  isParentAuthenticationRoute,
+  isSubscriptionExemptRequest,
+} from '../src/middleware/subscriptionGuard.js';
 
 test('subscription enforcement allows only identity, recovery, support, and payment routes', () => {
   assert.equal(isSubscriptionExemptRequest('/verify', 'POST'), true);
@@ -36,4 +39,12 @@ test('similar route names without a path boundary remain protected', () => {
 
 test('preflight requests remain exempt', () => {
   assert.equal(isSubscriptionExemptRequest('/students/data', 'OPTIONS'), true);
+});
+
+test('parent login and session verification bypass subscription enforcement while tenant APIs remain guarded', () => {
+  assert.equal(isParentAuthenticationRoute('/login', 'POST'), true);
+  assert.equal(isParentAuthenticationRoute('/verify', 'POST'), true);
+  assert.equal(isParentAuthenticationRoute('/dashboard', 'GET'), false);
+  assert.equal(isParentAuthenticationRoute('/login', 'GET'), false);
+  assert.equal(isSubscriptionExemptRequest('/results/data', 'GET'), false);
 });

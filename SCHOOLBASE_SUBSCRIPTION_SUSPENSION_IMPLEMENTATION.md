@@ -9,16 +9,17 @@ Suspend all school-specific access consistently after the paid subscription grac
 - ACTIVE: normal access
 - EXPIRING: normal access with renewal warnings
 - GRACE_PERIOD: normal access until the configured grace deadline
-- SUSPENDED/CANCELLED/TRIAL_EXPIRED/PENDING: school-specific access blocked
+- SUSPENDED/CANCELLED/TRIAL_EXPIRED/PENDING: school operational APIs are blocked; school users can still log in and reach renewal/support
+- Suspended-state messaging is shown after login so administrators can review the status and pay to restore access
 - Renewed or reactivated school: access restored immediately
 
 ## Scope
 
 ### Authentication and sessions
-- [x] Block school-admin/staff/teacher login for suspended schools
-- [x] Block parent login for suspended schools
-- [ ] Reject suspended-school sessions during every role verification route
-- [ ] Preserve renewal/support/platform access for suspended schools
+- [x] Allow school-admin/staff/teacher login for suspended schools so they can reach renewal
+- [x] Allow parent login and session verification regardless of subscription state
+- [x] Return school subscription status during session verification for post-login messaging
+- [x] Preserve renewal/support/platform access for suspended schools
 
 ### Backend tenant enforcement
 - [x] Add reusable school subscription middleware
@@ -71,14 +72,14 @@ Suspend all school-specific access consistently after the paid subscription grac
 - [x] Subscription renewal/support recovery routes
 - [x] Subscription policy unit tests
 - [x] Reusable `requireTenantSubscription` middleware
-- [x] Staff/admin/teacher login suspension check
-- [x] Parent login and verification suspension check
+- [x] Keep school-admin/staff/teacher authentication available when subscription is inactive
+- [x] Keep parent login and verification outside tenant subscription enforcement
 - [x] Parent, teacher, staff, and bursar route guards
 - [x] Report-card and results-engine route guards
 - [x] Individual, bulk, and ranking PDF subscription checks
 - [x] Public result checker and public PDF checks
 - [x] Public admissions settings, submission, status, and reply checks
-- [x] Existing auth/session verification suspension check
+- [x] Auth/session verification reports school subscription status without rejecting the session
 - [x] Reusable frontend suspension screen
 - [x] Public admissions, public results, parent results, and PDF UI handling
 
@@ -99,6 +100,7 @@ Suspend all school-specific access consistently after the paid subscription grac
 - 2026-12-23: Frontend production build passed after suspension UI changes.
 - 2026-12-23: Public result checker mapped `SCHOOL_SCOPE_REQUIRED` to a professional verification/retry state instead of exposing the raw infrastructure code.
 - 2026-12-23: Public, PDF, and PIN suspension branches preserve `SCHOOL_SUBSCRIPTION_SUSPENDED` handling.
+- 2026-12-23: Corrected login policy: suspended schools can log in and reach renewal; subscription enforcement remains on tenant operations APIs. Parent login/verification exemption test passes.
 
 ## Deployment notes
 

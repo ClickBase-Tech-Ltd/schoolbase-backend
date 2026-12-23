@@ -16,7 +16,7 @@ import {
   InvalidFinancingApplicationScopeError,
 } from '../services/financing-applications.js';
 import { isTuitionFinancingEnabled } from '../services/tuition-financing-feature-gate.js';
-import { requireTenantSubscription } from '../middleware/subscriptionGuard.js';
+import { isParentAuthenticationRoute, requireTenantSubscription } from '../middleware/subscriptionGuard.js';
 import { evaluateResultFeeAccess, RESTRICTED_RESULT_MESSAGE } from '../services/result-access.js';
 
 const router = Router();
@@ -26,7 +26,7 @@ const prisma = new PrismaClient() as PrismaClient & {
 };
 
 router.use((req, res, next) => {
-  if (req.method === 'POST' && (req.path === '/login' || req.path === '/verify')) return next();
+  if (isParentAuthenticationRoute(req.path, req.method)) return next();
   verifyAuth(req as AuthenticatedRequest, res, () =>
     requireParent(req as AuthenticatedRequest, res, () =>
       requireTenantSubscription(req as AuthenticatedRequest, res, next),
