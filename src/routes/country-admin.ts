@@ -13,6 +13,7 @@ import {
 } from '../services/email.js';
 import { chooseCountryRepresentative } from '../services/country-work-assignment.js';
 import { SUBSCRIPTION_GRACE_PERIOD_DAYS } from '../services/subscription-billing.js';
+import { buildCountryAuditWhere } from '../services/country-audit.js';
 
 const prisma = new PrismaClient();
 const countryAdmin = Router();
@@ -487,6 +488,100 @@ countryAdmin.get('/overview', async (req: CountryRepRequest, res: Response) => {
   } catch (error) {
     console.error('[country-admin] overview failed:', error);
     return res.status(500).json({ error: 'Unable to load the country dashboard.' });
+  }
+});
+
+countryAdmin.get('/audit', async (req: CountryRepRequest, res: Response) => {
+  const representative = req.countryRepresentative!;
+  const page = Number.parseInt(String(req.query.page || '1'), 10);
+  const limit = Number.parseInt(String(req.query.limit || '25'), 10);
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+  const category = typeof req.query.category === 'string' ? req.query.category.trim().slice(0, 64) : '';
+  const outcome = typeof req.query.outcome === 'string' ? req.query.outcome.trim().slice(0, 24) : '';
+  const schoolId = typeof req.query.schoolId === 'string' ? req.query.schoolId.trim() : '';
+  const from = typeof req.query.from === 'string' ? new Date(req.query.from) : null;
+  const to = typeof req.query.to === 'string' ? new Date(req.query.to) : null;
+
+  if (!Number.isInteger(page) || page < 1 || !Number.isInteger(limit) || limit < 1 || limit > 100) {
+    return res.status(400).json({ error: 'Invalid page or page size.' });
+  }
+  if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime())) || (from && to && from > to)) {
+    return res.status(400).json({ error: 'A valid audit date range is required.' });
+  }
+
+  try {
+    const schoolScope: Prisma.SchoolWhereInput = {
+      country: representative.countryCode,
+      archivedAt: null,
+    };
+
+    if (schoolId) {
+      const school = await prisma.school.findFirst({
+        where: { id: schoolId, ...schoolScope },
+        select: { id: true },
+      });
+      if (!school) return res.status(404).json({ error: 'School not found in your country.' });
+    }
+
+    const where = buildCountryAuditWhere({
+      representativeUserId: representative.userId,
+      countryCode: representative.countryCode,
+      schoolId,
+      category,
+      outcome,
+      from,
+      to,
+      search,
+    });
+
+    const [logs, total] = await Promise.all([
+      prisma.platformAuditLog.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+        include: {
+          school: { select: { id: true, name: true, country: true } },
+        },
+      }),
+      prisma.platformAuditLog.count({ where }),
+    ]);
+
+    const mapped = logs.map((log) => {
+      let sanitizedDetails: unknown = null;
+      try {
+        sanitizedDetails = log.details ? JSON.parse(log.details) : null;
+      } catch {
+        sanitizedDetails = log.details;
+      }
+      return {
+        id: log.id,
+        event: log.event,
+        action: log.action,
+        outcome: log.outcome,
+        category: log.category,
+        resourceType: log.resourceType,
+        resourceId: log.resourceId,
+        summary: log.summary,
+        actorRole: log.actorRole,
+        details: sanitizedDetails,
+        createdAt: log.createdAt,
+        school: log.school,
+      };
+    });
+
+    return res.json({
+      logs: mapped,
+      pagination: { page, limit, total, pages: Math.ceil(total / limit) },
+      schools: await prisma.school.findMany({
+        where: schoolScope,
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      }),
+    });
+  } catch (error) {
+    console.error('[country-admin] audit list failed:', error);
+    return res.status(500).json({ error: 'Unable to load country audit activity.' });
   }
 });
 
