@@ -84,6 +84,7 @@ Suspend all school-specific access consistently after the paid subscription grac
 
 ### In progress
 - [ ] Remaining direct-route audit and integration tests
+- [ ] Live VPS deployment verification for public result checker scope/suspension responses
 
 ### Blocked or deferred
 - [ ] Audited temporary-exception model, if approved
@@ -96,6 +97,8 @@ Suspend all school-specific access consistently after the paid subscription grac
 - 2026-12-23: Backend typecheck/build and 5 subscription policy tests passed after tenant/auth/public enforcement changes.
 - 2026-12-23: Public admissions, public results, parent results, and PDF suspension UI/proxy handling added.
 - 2026-12-23: Frontend production build passed after suspension UI changes.
+- 2026-12-23: Public result checker mapped `SCHOOL_SCOPE_REQUIRED` to a professional verification/retry state instead of exposing the raw infrastructure code.
+- 2026-12-23: Public, PDF, and PIN suspension branches preserve `SCHOOL_SUBSCRIPTION_SUSPENDED` handling.
 
 ## Deployment notes
 
