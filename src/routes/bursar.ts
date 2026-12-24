@@ -1,6 +1,6 @@
 import { Router, Response } from 'express';
 import { FinancingApplicationStatus, PaymentMethod, Prisma, PrismaClient } from '@prisma/client';
-import { AuthenticatedRequest, requireBursar, verifyAuth } from '../middleware/roleAuth.js';
+import { AuthenticatedRequest, requireAdmin, requireBursar, verifyAuth } from '../middleware/roleAuth.js';
 import { validateAccountingJournalEntry } from '../services/accounting-journal.js';
 import { calculateAccountingBalances } from '../services/accounting-ledger.js';
 import { buildFeePaymentJournalEntry, buildOpeningBalanceJournalLines } from '../services/accounting-posting.js';
@@ -23,6 +23,7 @@ import {
   simulateDemoFinancingFunding,
 } from '../services/financing-applications.js';
 import { getAllowedFinancingApplicationTransitions, financingApplicationStatuses } from '../services/financing-application-lifecycle.js';
+import { sendExpenseApprovalNotificationEmail } from '../services/email.js';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -171,8 +172,38 @@ async function resolveFeeInvoicesForAcademicContext(schoolId: string, academicYe
 
 // Middleware: Apply to all routes
 router.use(verifyAuth);
-router.use(requireBursar);
+router.use((req: AuthenticatedRequest, res: Response, next) => {
+  const isAdminExpenseApprovalRoute = req.path === '/admin/expense-approvals'
+    || req.path.startsWith('/admin/expense-approvals/');
+  if (!isAdminExpenseApprovalRoute) return requireBursar(req, res, next);
+  if (req.user?.sessionPurpose === 'SCHOOL_IMPERSONATION') {
+    return res.status(403).json({ error: 'Expense approvals are available only to a directly signed-in school administrator.' });
+  }
+  return requireAdmin(req, res, next);
+});
 router.use(requireTenantSubscription);
+
+router.get('/admin/expense-approvals', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const schoolId = req.user?.schoolId;
+    if (!schoolId) return res.status(400).json({ error: 'School ID required.' });
+
+    const pendingExpenses = await prisma.financialTransaction.findMany({
+      where: { schoolId, type: 'EXPENSE', status: 'DRAFT' },
+      include: {
+        category: { select: { name: true } },
+        createdByUser: { select: { name: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 100,
+    });
+
+    res.json({ pendingExpenses });
+  } catch (error) {
+    console.error('Pending expense approval fetch error:', error);
+    res.status(500).json({ error: 'Failed to fetch expenses awaiting approval.' });
+  }
+});
 
 router.get('/financing', async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -1840,7 +1871,7 @@ router.post('/income', async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const [school] = await Promise.all([
-      prisma.school.findUnique({ where: { id: schoolId }, select: { currency: true } }),
+      prisma.school.findUnique({ where: { id: schoolId }, select: { name: true, currency: true } }),
       ensureDefaultAccountingAccounts(schoolId),
     ]);
 
@@ -1949,7 +1980,7 @@ router.post('/expenses', async (req: AuthenticatedRequest, res: Response) => {
     }
 
     const [school] = await Promise.all([
-      prisma.school.findUnique({ where: { id: schoolId }, select: { currency: true } }),
+      prisma.school.findUnique({ where: { id: schoolId }, select: { name: true, currency: true } }),
       ensureDefaultAccountingAccounts(schoolId),
     ]);
 
@@ -1973,7 +2004,50 @@ router.post('/expenses', async (req: AuthenticatedRequest, res: Response) => {
       },
     });
 
-    res.status(201).json(transaction);
+    let adminNotifications = { recipientCount: 0, sent: 0, failed: 0 };
+    let notificationWarning: string | undefined;
+    try {
+      const schoolAdmins = await prisma.user.findMany({
+        where: { schoolId, role: 'SCHOOL_ADMIN', isActive: true },
+        select: { email: true, name: true },
+      });
+      const emailResults = await Promise.allSettled(schoolAdmins.map((admin) => sendExpenseApprovalNotificationEmail({
+        email: admin.email,
+        adminName: admin.name,
+        schoolName: school?.name || 'Your school',
+        submittedBy: req.user?.name || 'A bursar',
+        category: category.name,
+        amountMinor,
+        currency: school?.currency || 'NGN',
+        description: typeof description === 'string' ? description : null,
+        referenceNumber: typeof referenceNumber === 'string' ? referenceNumber : null,
+        transactionDate: parsedDate,
+      })));
+      adminNotifications = {
+        recipientCount: schoolAdmins.length,
+        sent: emailResults.filter((result) => result.status === 'fulfilled').length,
+        failed: emailResults.filter((result) => result.status === 'rejected').length,
+      };
+      emailResults.forEach((result) => {
+        if (result.status === 'rejected') {
+          console.error(`[ExpenseApprovalEmail] Could not notify school administrator for expense ${transaction.id}:`, result.reason);
+        }
+      });
+      if (schoolAdmins.length === 0 || adminNotifications.failed > 0) {
+        notificationWarning = schoolAdmins.length === 0
+          ? 'No active school administrator was available to receive the approval email.'
+          : 'The expense was recorded, but one or more school administrators could not be notified by email.';
+      }
+    } catch (error) {
+      console.error(`[ExpenseApprovalEmail] Could not prepare administrator notifications for expense ${transaction.id}:`, error);
+      notificationWarning = 'The expense was recorded, but administrator email notifications could not be sent.';
+    }
+
+    res.status(201).json({
+      ...transaction,
+      adminNotifications,
+      ...(notificationWarning ? { notificationWarning } : {}),
+    });
   } catch (error) {
     console.error('Expense creation error:', error);
     res.status(500).json({ error: 'Failed to create expense entry' });
@@ -1984,11 +2058,12 @@ router.post('/expenses', async (req: AuthenticatedRequest, res: Response) => {
  * PATCH /api/bursar/transactions/:id/post
  * Post (approve) a transaction
  */
-router.patch('/transactions/:id/post', async (req: AuthenticatedRequest, res: Response) => {
+async function postFinancialTransactionRoute(req: AuthenticatedRequest, res: Response) {
   try {
     const schoolId = req.user?.schoolId;
     const userId = req.user?.userId;
     const { id } = req.params;
+    const adminExpenseApproval = req.path.startsWith('/admin/expense-approvals/');
 
     if (!schoolId || !userId) {
       return res.status(400).json({ error: 'Missing required auth data' });
@@ -2000,6 +2075,7 @@ router.patch('/transactions/:id/post', async (req: AuthenticatedRequest, res: Re
         id,
         schoolId,
         status: 'DRAFT',
+        ...(adminExpenseApproval ? { type: 'EXPENSE' as const } : {}),
       },
     });
 
@@ -2067,7 +2143,10 @@ router.patch('/transactions/:id/post', async (req: AuthenticatedRequest, res: Re
     console.error('Transaction post error:', error);
     res.status(500).json({ error: 'Failed to post transaction' });
   }
-});
+}
+
+router.patch('/transactions/:id/post', postFinancialTransactionRoute);
+router.patch('/admin/expense-approvals/:id/post', postFinancialTransactionRoute);
 
 /**
  * POST /api/bursar/transactions/:id/reverse

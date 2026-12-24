@@ -2897,3 +2897,77 @@ If you have already renewed, please disregard this message. For help, reply to t
     throw error;
   }
 }
+
+export async function sendExpenseApprovalNotificationEmail(input: {
+  email: string;
+  adminName: string;
+  schoolName: string;
+  submittedBy: string;
+  category: string;
+  amountMinor: number;
+  currency: string;
+  description: string | null;
+  referenceNumber: string | null;
+  transactionDate: Date;
+}) {
+  const escapeHtml = (value: string) => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+  const formattedAmount = new Intl.NumberFormat(undefined, {
+    style: 'currency',
+    currency: input.currency,
+  }).format(input.amountMinor / 100);
+  const formattedDate = input.transactionDate.toLocaleDateString('en', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  const schoolBaseUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://schoolbase.live').replace(/\/+$/, '');
+  const dashboardUrl = `${schoolBaseUrl}/admin`;
+  const details = [
+    `Category: ${input.category}`,
+    `Amount: ${formattedAmount}`,
+    `Expense date: ${formattedDate}`,
+    `Submitted by: ${input.submittedBy}`,
+    ...(input.referenceNumber ? [`Reference: ${input.referenceNumber}`] : []),
+    ...(input.description ? [`Description: ${input.description}`] : []),
+  ];
+  const textDetails = details.join('\n');
+  const htmlDetails = details
+    .map((detail) => `<p style="margin: 8px 0; line-height: 1.5;">${escapeHtml(detail)}</p>`)
+    .join('');
+  const delivery = await transporter.sendMail({
+    from: process.env.SMTP_FROM || process.env.EMAIL_FROM || 'noreply@schoolbase.live',
+    to: input.email,
+    subject: `Expense approval required - ${input.schoolName}`,
+    text: `Hello ${input.adminName},\n\nA bursar submitted an expense for your review at ${input.schoolName}.\n\n${textDetails}\n\nSign in to your SchoolBase admin dashboard to review and approve it: ${dashboardUrl}\n\nThe expense remains a draft until approved.\n\nThe SchoolBase Team`,
+    html: `
+      <!DOCTYPE html>
+      <html>
+        <head><meta charset="utf-8"><style>${EMAIL_STYLES}</style></head>
+        <body>
+          <div class="email-container">
+            <div class="header">
+              <img src="${DEFAULT_EMAIL_LOGO}" alt="SchoolBase Logo" class="logo" />
+              <h1>Expense approval required</h1>
+              <p class="header-subtitle">${escapeHtml(input.schoolName)}</p>
+            </div>
+            <div class="content">
+              <p>Hello ${escapeHtml(input.adminName)},</p>
+              <p>A bursar submitted an expense for your review. It remains a draft and will not be posted to the ledger until approved.</p>
+              <div class="info-box">${htmlDetails}</div>
+              <div class="button-container"><a class="button" href="${escapeHtml(dashboardUrl)}">Review on your dashboard</a></div>
+              <p>If you were not expecting this notification, sign in to SchoolBase to review the expense securely.</p>
+            </div>
+            <div class="footer"><p class="footer-text">&copy; 2026 SchoolBase. All rights reserved.</p></div>
+          </div>
+        </body>
+      </html>
+    `,
+  });
+  assertSmtpAcceptedRecipients(delivery, [input.email]);
+  return { messageId: delivery.messageId };
+}
