@@ -13,8 +13,18 @@ export function buildCountryAuditWhere(input: {
   const search = input.search?.trim();
   return {
     userId: input.representativeUserId,
-    actorRole: 'COUNTRY_REP',
-    school: { country: input.countryCode },
+    actorRole: { in: ['COUNTRY_REP', 'SCHOOL_ADMIN'] },
+    AND: [
+      {
+        OR: [
+          { school: { country: input.countryCode } },
+          {
+            schoolId: null,
+            details: { contains: `"countryCode":"${input.countryCode}"` },
+          },
+        ],
+      },
+    ],
     ...(input.schoolId ? { schoolId: input.schoolId } : {}),
     ...(input.category ? { category: input.category } : {}),
     ...(input.outcome ? { outcome: input.outcome } : {}),

@@ -9,8 +9,15 @@ test('country audit filter is restricted to the representative and assigned coun
   });
 
   assert.equal(where.userId, 'representative-1');
-  assert.equal(where.actorRole, 'COUNTRY_REP');
-  assert.deepEqual(where.school, { country: 'NG' });
+  assert.deepEqual(where.actorRole, { in: ['COUNTRY_REP', 'SCHOOL_ADMIN'] });
+  assert.deepEqual(where.AND, [
+    {
+      OR: [
+        { school: { country: 'NG' } },
+        { schoolId: null, details: { contains: '"countryCode":"NG"' } },
+      ],
+    },
+  ]);
 });
 
 test('country audit filter allows school and date restrictions', () => {

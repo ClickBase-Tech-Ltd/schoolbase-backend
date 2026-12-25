@@ -100,6 +100,7 @@ export function activityAuditMiddleware(req: Request, res: Response, next: NextF
       let userId: string | undefined;
       let schoolId: string | undefined;
       let role: string | undefined;
+      let actorRole: string | undefined;
 
       try {
         const token = getSessionToken(req);
@@ -108,6 +109,17 @@ export function activityAuditMiddleware(req: Request, res: Response, next: NextF
           userId = typeof payload.userId === 'string' ? payload.userId : undefined;
           schoolId = typeof payload.schoolId === 'string' ? payload.schoolId : undefined;
           role = typeof payload.role === 'string' ? payload.role : undefined;
+          actorRole = role;
+          if (
+            payload.impersonatedByRole === 'COUNTRY_REP' &&
+            typeof payload.impersonatedByUserId === 'string' &&
+            payload.impersonatedByUserId === userId &&
+            typeof payload.countryCode === 'string' &&
+            payload.countryCode.length > 0 &&
+            schoolId
+          ) {
+            actorRole = 'COUNTRY_REP';
+          }
         }
         if (res.statusCode >= 400 && !userId && !role) return;
 
@@ -118,6 +130,7 @@ export function activityAuditMiddleware(req: Request, res: Response, next: NextF
         const details = [
           `${req.method} ${safePath}`,
           role ? `role: ${role}` : null,
+          actorRole && actorRole !== role ? `audit actor: ${actorRole}` : null,
           fields ? `fields: ${fields}` : null,
           `status: ${res.statusCode}`,
         ].filter(Boolean).join(' | ');
@@ -133,7 +146,7 @@ export function activityAuditMiddleware(req: Request, res: Response, next: NextF
           resourceType: auditEvent.resourceType,
           resourceId: extractPlatformAuditResourceId(path),
           summary: auditEvent.summary,
-          actorRole: role,
+          actorRole,
           requestId: typeof req.headers['x-request-id'] === 'string' ? req.headers['x-request-id'].slice(0, 191) : randomUUID(),
         });
       } catch (error) {
