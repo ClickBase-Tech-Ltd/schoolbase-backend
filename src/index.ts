@@ -221,12 +221,12 @@ async function loadRoutes() {
     app.use('/api/admin/flexible-results', adminFlexibleResultsRoutes);
     app.use('/api/assessments/setup', assessmentSetupRoutes);
     app.use('/api/result-pins', resultPinRoutes);
+    app.use('/api', publicRoutes);
     app.use('/api/results', resultsEngineRoutes);
     app.use('/api/report-cards', reportCardRoutes);
     app.use('/api/report-card-sections', reportCardSectionsRoutes);
     app.use('/api/pdf-reports', pdfReportsRoutes);
     app.use('/api/country', countryRoutes);
-    app.use('/api', publicRoutes);
     app.use('/api/paystack', paystackRoutes);
     const { default: flutterwaveSubscriptionRoutes } = await import('./routes/flutterwave-subscriptions.js');
     app.use('/api/flutterwave', flutterwaveSubscriptionRoutes);
